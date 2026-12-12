@@ -4,8 +4,13 @@
 # Download: PyTorch mit CUDA und Abhängigkeiten, grob 3-4 GB. Die Modelle lädt danach scripts/download_chatterbox.sh.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
-PY="${PYTHON:-python3.12}"
+# Bevorzugt das System-Python: portable Python-Builds (z. B. von StabilityMatrix) ließen numba/llvmlite abstürzen.
+if [ -n "${PYTHON:-}" ]; then PY="$PYTHON"
+elif [ -x /usr/bin/python3.12 ]; then PY=/usr/bin/python3.12
+else PY=python3.12; fi
 command -v "$PY" >/dev/null || { echo "$PY fehlt (Chatterbox braucht Python 3.10-3.13)."; exit 1; }
+"$PY" -c "import ensurepip" 2>/dev/null || { echo "Für $PY fehlt venv: sudo apt install python3.12-venv"; exit 1; }
+echo "Verwende Python: $(readlink -f "$(command -v "$PY")")"
 [ -d .venv-chatterbox ] || "$PY" -m venv .venv-chatterbox
 .venv-chatterbox/bin/python -m pip install --upgrade pip
 .venv-chatterbox/bin/python -m pip install "chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox.git"
