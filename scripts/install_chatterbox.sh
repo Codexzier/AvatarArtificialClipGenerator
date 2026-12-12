@@ -9,5 +9,8 @@ command -v "$PY" >/dev/null || { echo "$PY fehlt (Chatterbox braucht Python 3.10
 [ -d .venv-chatterbox ] || "$PY" -m venv .venv-chatterbox
 .venv-chatterbox/bin/python -m pip install --upgrade pip
 .venv-chatterbox/bin/python -m pip install "chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox.git"
-.venv-chatterbox/bin/python -c "import torch, chatterbox.mtl_tts; print('torch', torch.__version__, '| CUDA verfügbar:', torch.cuda.is_available())"
+# Bewährte numba/llvmlite-Versionen: numba 0.68 / llvmlite 0.50 stürzten beim Kompilieren (librosa) mit
+# Speicherzugriffsfehler ab. 0.61.2/0.44.0 sind mit librosa 0.11 und numpy 1.26 verträglich.
+.venv-chatterbox/bin/python -m pip install "numba==0.61.2" "llvmlite==0.44.0"
+.venv-chatterbox/bin/python -X faulthandler -c "import torch; from librosa import resample; import chatterbox.mtl_tts; print('torch', torch.__version__, '| CUDA verfügbar:', torch.cuda.is_available())"
 echo "Weiter mit: scripts/download_chatterbox.sh"
