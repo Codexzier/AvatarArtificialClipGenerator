@@ -10,7 +10,7 @@ from app.ui import CSS, THEME, build_ui
 
 
 def build_pipeline(cfg: dict) -> Pipeline:
-    tts = available_engines()
+    tts = available_engines(cfg)
     voices = discover_voices(tts, resolve_path(cfg["paths"]["voices_dir"]))
     cc, v = cfg["comfyui"], cfg["video"]
     wan = WanS2VEngine(cfg["engines"]["wan_s2v"], ComfyClient(cc["host"], cc["port"]),
@@ -24,7 +24,9 @@ def build_v2v(cfg: dict, pipeline: Pipeline) -> V2VPipeline | None:
     cc = cfg["comfyui"]
     engine = WanFunControlEngine(cfg["engines_v2v"]["wan_fun_control_5b"], ComfyClient(cc["host"], cc["port"]),
                                  resolve_path(cfg["paths"]["comfyui_dir"]))
-    return V2VPipeline(cfg, engine, pipeline._lock)  # gemeinsame Sperre: immer nur ein GPU-Job
+    v2v = V2VPipeline(cfg, engine, pipeline._lock)  # gemeinsame Sperre: immer nur ein GPU-Job
+    v2v.release_tts = pipeline.release_tts
+    return v2v
 
 
 def main():

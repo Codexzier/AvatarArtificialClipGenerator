@@ -18,6 +18,13 @@ tts:
   speed: 1.0                  # 1.0 normal, >1 schneller
   sentence_pause: 0.3         # Sekunden zwischen Sätzen
   effect: none                # none | robot | radio | reverb
+  chatterbox:                 # Chatterbox Multilingual (GPU, eigene Umgebung, scripts/install_chatterbox.sh)
+    python: .venv-chatterbox/bin/python
+    models_dir: models/chatterbox
+    model: v3                 # v3 = empfohlenes Multilingual-Modell, v2 = älteres
+    language: de
+    expressiveness: 0.5       # Ausdruck (exaggeration), höher = emotionaler und etwas schneller
+    cfg_weight: 0.5           # Stimmführung, ca. 0.3 = ruhiger/langsamer
 
 video:
   engine: wan_s2v

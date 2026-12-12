@@ -42,7 +42,7 @@ def main():
     limit = cfg["limits"]["max_audio_seconds"]
     preview_s = q.get("max_seconds")  # Vorschau: Audio wird gekürzt statt abgelehnt
     if a.text:
-        engines = available_engines()
+        engines = available_engines(cfg)
         flat = {x.id: x for vs in discover_voices(engines, resolve_path(cfg["paths"]["voices_dir"])).values() for x in vs}
         if a.voice not in flat:
             sys.exit("Mit --text wird --voice benötigt (siehe scripts/preview_audio.py --list).")

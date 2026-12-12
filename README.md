@@ -81,6 +81,27 @@ scripts/start.sh        # startet ComfyUI (falls nicht schon aktiv) und die App 
 - **Verlauf:** bisherige Clips mit ihren Einstellungen (`outputs/<Datum_Uhrzeit>/`).
 - Fehlt Auslagerungsspeicher (Swap < 8 GB bei < 48 GB RAM), zeigt die App einen Hinweis.
 
+## Bessere Stimmen: Chatterbox Multilingual (optional, GPU)
+
+[Chatterbox](https://github.com/resemble-ai/chatterbox) (Resemble AI, MIT-Lizenz), Modell **Multilingual V3**, klingt
+deutlich natürlicher als Piper und klont eine Stimme aus 5–15 s Referenz-Audio. Es läuft auf der GPU in einer eigenen
+Umgebung (`.venv-chatterbox`, weil Chatterbox feste Versionen von torch/numpy verlangt) als Hilfsprozess. Der Prozess
+bleibt fürs Probehören geladen und wird vor jedem Video beendet, damit ComfyUI den Grafikspeicher bekommt.
+
+```bash
+scripts/install_chatterbox.sh            # eigene Umgebung + PyTorch (CUDA), grob 3-4 GB
+scripts/download_chatterbox.sh           # zeigt Modelldateien und Größe
+scripts/download_chatterbox.sh --yes     # lädt nach models/chatterbox
+```
+
+- Stimmen: `voices/chatterbox/*.wav` (eine Referenzaufnahme je Stimme) plus eine eingebaute Standardstimme (englischer
+  Sprecher). Neue Stimmen in der App unter „Mehr → Neue Stimme aus Referenz-Audio“ (Upload oder Mikrofon, wird auf 15 s
+  gekürzt). Tipp: saubere Aufnahme ohne Musik/Hall, in der Sprache des Textes (Deutsch).
+- Regler (erscheinen bei Chatterbox-Stimmen): **Ausdruck** (exaggeration, Standard 0,5; höher = emotionaler und etwas
+  schneller) und **Stimmführung** (cfg_weight, Standard 0,5; ca. 0,3 = ruhiger/langsamer). Tempo wird per ffmpeg (atempo)
+  angepasst, die Satzpausen wie bei Piper.
+- Chatterbox versieht jede Ausgabe mit einem unhörbaren Wasserzeichen (Resemble Perth).
+
 ## Video → Video (Tab „Video→Video“)
 
 Ein vorhandener Clip (Spielaufnahme, Mock-Render) gibt Bewegung und Aufbau vor, der Prompt bestimmt Inhalt und Aussehen.

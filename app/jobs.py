@@ -35,6 +35,8 @@ class JobRequest:
     profile: str = "individuell"
     export_dir: str | None = None   # Profil: Zielordner der .mpg-Datei
     overwrite: bool = False         # Profil: vorhandene Datei im Zielordner überschreiben
+    expressiveness: float = 0.5     # Chatterbox: Ausdruck
+    cfg_weight: float = 0.5         # Chatterbox: Stimmführung
 
 
 def suggest_resolution(image: Path, resolutions: dict) -> str:
@@ -60,14 +62,28 @@ class Pipeline:
             raise ValueError("Bitte eine Stimme auswählen (keine installiert? scripts/download_piper_voices.py).")
         return self.voices[voice_id]
 
+    def refresh_voices(self) -> None:
+        """Stimmen neu einlesen (z. B. nach dem Speichern einer neuen Referenzstimme)."""
+        from app.tts.registry import discover_voices
+
+        found = discover_voices(self.tts, resolve_path(self.cfg["paths"]["voices_dir"]))
+        self.voices = {v.id: v for vs in found.values() for v in vs}
+
+    def release_tts(self) -> None:
+        """TTS-Speicher freigeben (Chatterbox belegt VRAM), bevor das Videomodell lädt."""
+        for engine in self.tts.values():
+            engine.release()
+
     def preview_audio(self, text: str, voice_id: str, speed: float, pause: float, effect: str,
-                      profile: str = "individuell") -> AudioResult:
+                      profile: str = "individuell", expressiveness: float = 0.5,
+                      cfg_weight: float = 0.5) -> AudioResult:
         v = self._voice(voice_id)
         limit = self.cfg["limits"]["max_audio_seconds"]
         prof = get_profile(self.cfg, profile)
         if prof:
             limit = min(limit, prof["max_seconds"])
-        return make_audio(text, self.tts[v.engine], v, TTSSettings(speed, pause), effect, self.work, limit)
+        return make_audio(text, self.tts[v.engine], v, TTSSettings(speed, pause, expressiveness, cfg_weight), effect,
+                          self.work, limit)
 
     def check_target(self, req: JobRequest) -> Path | None:
         """Profil: Zieldatei bestimmen; vorhandene Dateien werden nicht stillschweigend überschrieben."""
@@ -87,7 +103,8 @@ class Pipeline:
 
     def prepare_audio(self, req: JobRequest) -> AudioResult:
         """Sprache erzeugen (CPU); in der Vorschau-Stufe auf die Testlänge gekürzt."""
-        audio = self.preview_audio(req.text, req.voice_id, req.speed, req.pause, req.effect, req.profile)
+        audio = self.preview_audio(req.text, req.voice_id, req.speed, req.pause, req.effect, req.profile,
+                                   req.expressiveness, req.cfg_weight)
         limit = self.cfg["video"]["quality"][req.quality].get("max_seconds")
         if limit and audio.duration > limit:
             return AudioResult(trim_audio(audio.path, audio.path.with_name(audio.path.stem + "_trim.wav"), limit), limit)
@@ -96,6 +113,7 @@ class Pipeline:
     def render(self, req: JobRequest, wav: Path, progress=None, keep_models: bool = False) -> tuple[Path, dict]:
         """Video zu fertigem Audio erzeugen, Ton muxen, speichern. Gibt (Ergebnisordner, settings) zurück."""
         report = progress or (lambda f, t: None)
+        self.release_tts()  # VRAM für das Videomodell freimachen
         v = self.cfg["video"]
         q = v["quality"][req.quality]
         prof = get_profile(self.cfg, req.profile)

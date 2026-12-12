@@ -8,7 +8,9 @@ import gradio as gr
 from app.audio import EFFECT_LABELS
 from app.comfy.client import ComfyCancelled
 from app.batch import BatchRunner, parse_bulk, parse_rows
+from app.config import resolve_path
 from app.history import list_runs
+from app.tts.chatterbox_engine import add_reference_voice
 from app.engines.wan_fun_control import CONTROL_MODES
 from app.jobs import JobRequest, Pipeline, suggest_resolution
 from app.v2v import V2VPipeline, V2VRequest
@@ -56,6 +58,8 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
     effects = [(label, key) for key, label in EFFECT_LABELS.items()]
     qualities = [(QUALITY_LABELS.get(k, k), k) for k in v["quality"]]
     default_voice = voice_choices[0][1] if voice_choices else None
+    cb_engine = pipeline.tts.get("chatterbox")
+    cb_installed = bool(cb_engine and getattr(cb_engine, "installed", lambda: False)())
     fps_choices = [(f"{f} fps" + (" (nativ)" if f == v["fps"] else " (interpoliert)"), f) for f in v["output_fps_options"]]
     runner = BatchRunner(pipeline)
 
@@ -96,6 +100,21 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                         speed = gr.Slider(0.6, 1.6, value=cfg["tts"]["speed"], step=0.05, label="Tempo")
                         pause = gr.Slider(0.0, 1.5, value=cfg["tts"]["sentence_pause"], step=0.05,
                                           label="Satzpause (s)")
+                    cb = cfg["tts"].get("chatterbox", {})
+                    is_cb = (default_voice or "").startswith("chatterbox/")
+                    with gr.Row(visible=is_cb) as cb_row:
+                        expressiveness = gr.Slider(0.25, 2.0, value=cb.get("expressiveness", 0.5), step=0.05,
+                                                   label="Ausdruck (Chatterbox)")
+                        cfg_weight = gr.Slider(0.0, 1.0, value=cb.get("cfg_weight", 0.5), step=0.05,
+                                               label="Stimmführung (Chatterbox)")
+                    with gr.Accordion("Neue Stimme aus Referenz-Audio (Chatterbox, 5–15 s)", open=False,
+                                      visible=cb_installed):
+                        with gr.Row():
+                            ref_audio = gr.Audio(label="Referenz", type="filepath", sources=["upload", "microphone"],
+                                                 scale=3)
+                            with gr.Column(scale=2):
+                                ref_name = gr.Textbox(label="Name der Stimme", placeholder="kommandantin")
+                                ref_save = gr.Button("Stimme speichern")
                     with gr.Row():
                         seed = gr.Number(value=0, precision=0, label="Seed")
                         random_seed = gr.Checkbox(value=True, label="Zufälliger Seed")
@@ -186,21 +205,35 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
 
         profile.change(on_profile, profile, [resolution, fps, clip, profile_info, export_dir, overwrite])
 
-        def do_listen(t, vid, sp, pa, ef):
+        voice.change(lambda vid: gr.update(visible=(vid or "").startswith("chatterbox/")), voice, cb_row)
+
+        def do_save_voice(path, name):
+            if not path:
+                raise gr.Error("Bitte zuerst eine Referenzaufnahme hochladen oder aufnehmen.")
+            if not (name or "").strip():
+                raise gr.Error("Bitte einen Namen für die Stimme eingeben.")
+            target = add_reference_voice(Path(path), name, resolve_path(cfg["paths"]["voices_dir"]))
+            pipeline.refresh_voices()
+            choices = [(f"[{vo.engine}] {vo.label}", vo.id) for vo in pipeline.voices.values()]
+            return gr.update(choices=choices, value=f"chatterbox/{target.stem}"), f"Stimme **{target.stem}** gespeichert."
+
+        ref_save.click(do_save_voice, [ref_audio, ref_name], [voice, status])
+
+        def do_listen(t, vid, sp, pa, ef, ex, cw):
             if not (t or "").strip():
                 raise gr.Error("Bitte zuerst einen Text eingeben.")
             try:
-                r = pipeline.preview_audio(t, vid, sp, pa, ef)
+                r = pipeline.preview_audio(t, vid, sp, pa, ef, expressiveness=ex, cfg_weight=cw)
             except AudioTooLongError as e:
                 raise gr.Error(str(e))
-            except ValueError as e:
+            except (ValueError, RuntimeError) as e:
                 raise gr.Error(str(e))
             return (gr.update(value=str(r.path), visible=True),
                     f"Probe: **{r.duration:.1f} s** (maximal {cfg['limits']['max_audio_seconds']} s)")
 
-        listen.click(do_listen, [text, voice, speed, pause, effect], [listen_audio, status])
+        listen.click(do_listen, [text, voice, speed, pause, effect, expressiveness, cfg_weight], [listen_audio, status])
 
-        def do_generate(img, t, vid, sp, pa, ef, pr, res, ql, sd, rnd, eng, fps_, prof_key, cid, exp, over,
+        def do_generate(img, t, vid, sp, pa, ef, pr, res, ql, sd, rnd, eng, fps_, prof_key, cid, exp, over, ex, cw,
                         progress=gr.Progress()):
             if not img:
                 raise gr.Error("Bitte ein Bild hochladen.")
@@ -211,7 +244,8 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                 raise gr.Error("Bitte eine Clip-ID eingeben (z. B. clip_capsules_start).")
             req = JobRequest(Path(img), t, vid, sp, pa, ef, pr, res, ql, None if rnd else int(sd), eng, int(fps_),
                              name=clip_id(cid) if prof else "video", profile=prof_key,
-                             export_dir=(exp or None) if prof else None, overwrite=bool(over))
+                             export_dir=(exp or None) if prof else None, overwrite=bool(over),
+                             expressiveness=ex, cfg_weight=cw)
             try:
                 run_dir, info = pipeline.run(req, lambda f, d: progress(f, desc=d))
             except ComfyCancelled:
@@ -224,7 +258,8 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
             return str(run_dir / info["filename"]), msg, msg, gr.Tabs(selected="ergebnis")
 
         go.click(do_generate, [image, text, voice, speed, pause, effect, prompt, resolution, quality, seed,
-                               random_seed, engine, fps, profile, clip, export_dir, overwrite],
+                               random_seed, engine, fps, profile, clip, export_dir, overwrite, expressiveness,
+                               cfg_weight],
                  [video, result_info, status, tabs], concurrency_limit=1, concurrency_id="gpu",
                  show_progress_on=[status])
         stop.click(runner.cancel, None, None, queue=False)
@@ -263,7 +298,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
         bulk_add.click(lambda rows, b: (non_empty(rows) + [r + [""] for r in parse_bulk(b)], ""), [jobs, bulk],
                        [jobs, bulk])
 
-        def do_batch(rows, img, vid, sp, pa, ef, pr, res, ql, sd, rnd, eng, fps_, prof_key, exp, over):
+        def do_batch(rows, img, vid, sp, pa, ef, pr, res, ql, sd, rnd, eng, fps_, prof_key, exp, over, ex, cw):
             if not img:
                 raise gr.Error("Bitte ein Bild hochladen (Tab „Erstellen“).")
             prof = get_profile(cfg, prof_key)
@@ -271,7 +306,8 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
             if not items:
                 raise gr.Error("Die Liste enthält keinen Text.")
             template = JobRequest(Path(img), "", vid, sp, pa, ef, pr, res, ql, int(sd), eng, int(fps_), profile=prof_key,
-                                  export_dir=(exp or None) if prof else None, overwrite=bool(over))
+                                  export_dir=(exp or None) if prof else None, overwrite=bool(over),
+                                  expressiveness=ex, cfg_weight=cw)
             try:
                 runner.start(items, template, bool(rnd))
             except RuntimeError as e:
@@ -283,7 +319,8 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
             yield [it.row() for it in items], f"{runner.message}: {ok} von {len(items)} fertig (Ordner `outputs/`)"
 
         start_list.click(do_batch, [jobs, image, voice, speed, pause, effect, prompt, resolution, quality, seed,
-                                    random_seed, engine, fps, profile, export_dir, overwrite], [jobs, list_status], concurrency_limit=1,
+                                    random_seed, engine, fps, profile, export_dir, overwrite, expressiveness,
+                                    cfg_weight], [jobs, list_status], concurrency_limit=1,
                          concurrency_id="gpu")
 
         def load_history():

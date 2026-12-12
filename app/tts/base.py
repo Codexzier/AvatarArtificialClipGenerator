@@ -15,6 +15,8 @@ class Voice:
 class TTSSettings:
     speed: float = 1.0           # >1 schneller
     sentence_pause: float = 0.3  # Sekunden zwischen Sätzen
+    expressiveness: float = 0.5  # Chatterbox: Ausdruck/Emotion (exaggeration), Piper ignoriert es
+    cfg_weight: float = 0.5      # Chatterbox: Stimmführung (niedriger = ruhiger, langsamer)
 
 
 class TTSEngine(ABC):
@@ -23,6 +25,9 @@ class TTSEngine(ABC):
     @abstractmethod
     def list_voices(self, voices_dir: Path) -> list[Voice]:
         """Findet installierte Stimmen unter voices_dir/<engine>/."""
+
+    def release(self) -> None:
+        """Gibt Speicher (z. B. VRAM) frei; vor jedem Videojob aufgerufen."""
 
     @abstractmethod
     def synthesize(self, text: str, voice: Voice, settings: TTSSettings, out_path: Path) -> Path:

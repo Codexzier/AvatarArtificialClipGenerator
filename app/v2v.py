@@ -38,6 +38,7 @@ class V2VPipeline:
         self.work = resolve_path(cfg["paths"]["work_dir"])
         self.outputs = resolve_path(cfg["paths"]["outputs_dir"])
         self._lock = lock or threading.Lock()  # gemeinsam mit dem Avatar-Generator: immer nur ein GPU-Job
+        self.release_tts = None  # wird vom Avatar-Generator gesetzt
 
     def cancel(self) -> None:
         self.engine.cancel()
@@ -51,6 +52,8 @@ class V2VPipeline:
         q = c["quality"][req.quality]
         fps = self.engine.fps
         with self._lock:
+            if self.release_tts:
+                self.release_tts()  # Chatterbox-VRAM freigeben
             self.work.mkdir(parents=True, exist_ok=True)
             job = uuid.uuid4().hex[:8]
             report(0.0, "Bereite Eingabe-Clip vor")

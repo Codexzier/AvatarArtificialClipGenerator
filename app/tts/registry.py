@@ -4,8 +4,12 @@ from app.tts.base import TTSEngine, Voice
 from app.tts.piper_engine import PiperEngine
 
 
-def available_engines() -> dict[str, TTSEngine]:
-    return {e.name: e for e in (PiperEngine(),)}
+def available_engines(cfg: dict | None = None) -> dict[str, TTSEngine]:
+    from app.config import load_config
+    from app.tts.chatterbox_engine import ChatterboxEngine
+
+    cfg = cfg or load_config()
+    return {e.name: e for e in (PiperEngine(), ChatterboxEngine(cfg))}
 
 
 def discover_voices(engines: dict[str, TTSEngine], voices_dir: Path) -> dict[str, list[Voice]]:

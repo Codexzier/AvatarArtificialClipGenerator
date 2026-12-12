@@ -24,7 +24,7 @@ def main():
     p.add_argument("--effect", choices=list(EFFECTS), default=cfg["tts"]["effect"])
     a = p.parse_args()
 
-    engines = available_engines()
+    engines = available_engines(cfg)
     voices = discover_voices(engines, resolve_path(cfg["paths"]["voices_dir"]))
     if a.list or not a.text:
         for eng, vs in voices.items():
