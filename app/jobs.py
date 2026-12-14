@@ -1,20 +1,21 @@
 """Pipeline für die Oberfläche: Text -> Audio -> Video -> Muxen -> Speichern."""
 import dataclasses
 import random
+import uuid
 import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from PIL import Image
 
-from app.audio import trim_audio, wav_duration
+from app.audio import _ffmpeg, trim_audio, wav_duration
 from app.config import resolve_path
 from app.engines.base import VideoEngine, VideoSettings
-from app.pipeline import AudioResult, make_audio
+from app.pipeline import AudioResult, AudioTooLongError, make_audio
 from app.storage import safe_name, save_run
 from app.tts.base import TTSEngine, TTSSettings, Voice
-from app.profiles import clip_id, export_path, get_profile
-from app.video_post import export_mpeg, mux_audio
+from app.profiles import clip_id, export_path, get_profile, is_export, is_segments, split_paragraphs
+from app.video_post import concat_clips, export_mpeg, mux_audio, pad_audio
 
 
 @dataclass
@@ -32,6 +33,7 @@ class JobRequest:
     engine: str = "wan_s2v"
     fps: int = 16           # Ausgabe-Bildrate (16 = nativ, 24 = interpoliert)
     name: str = "video"     # Zieldateiname ohne Endung (Profil: Clip-ID)
+    transition: str | None = None   # Nachrichtensprecher: cut | crossfade (None = aus dem Profil)
     profile: str = "individuell"
     export_dir: str | None = None   # Profil: Zielordner der .mpg-Datei
     overwrite: bool = False         # Profil: vorhandene Datei im Zielordner überschreiben
@@ -81,14 +83,14 @@ class Pipeline:
         limit = self.cfg["limits"]["max_audio_seconds"]
         prof = get_profile(self.cfg, profile)
         if prof:
-            limit = min(limit, prof["max_seconds"])
+            limit = min(limit, prof.get("max_seconds") or prof.get("max_segment_seconds") or limit)
         return make_audio(text, self.tts[v.engine], v, TTSSettings(speed, pause, expressiveness, cfg_weight), effect,
                           self.work, limit)
 
     def check_target(self, req: JobRequest) -> Path | None:
         """Profil: Zieldatei bestimmen; vorhandene Dateien werden nicht stillschweigend überschrieben."""
         prof = get_profile(self.cfg, req.profile)
-        if not prof:
+        if not is_export(prof):
             return None
         if not clip_id(req.name, "") :
             raise ValueError("Bitte eine Clip-ID eingeben (z. B. clip_capsules_start).")
@@ -110,14 +112,13 @@ class Pipeline:
             return AudioResult(trim_audio(audio.path, audio.path.with_name(audio.path.stem + "_trim.wav"), limit), limit)
         return audio
 
-    def render(self, req: JobRequest, wav: Path, progress=None, keep_models: bool = False) -> tuple[Path, dict]:
-        """Video zu fertigem Audio erzeugen, Ton muxen, speichern. Gibt (Ergebnisordner, settings) zurück."""
-        report = progress or (lambda f, t: None)
+    def _make_video(self, req: JobRequest, wav: Path, report, keep_models: bool) -> tuple[Path, Path, dict]:
+        """Video zu fertigem Audio erzeugen und Ton muxen. Gibt (Video mit Ton, stummes Video, Einstellungen) zurück."""
         self.release_tts()  # VRAM für das Videomodell freimachen
         v = self.cfg["video"]
         q = v["quality"][req.quality]
         prof = get_profile(self.cfg, req.profile)
-        if prof:  # das Profil bestimmt Auflösung und Bildrate
+        if is_export(prof):  # das Exportprofil bestimmt Auflösung und Bildrate
             req = dataclasses.replace(req, resolution=prof["resolution"], fps=prof["fps"])
         w, h = v["resolutions"][req.resolution]
         seed = req.seed if req.seed is not None else random.randint(0, 2**32 - 1)
@@ -132,18 +133,91 @@ class Pipeline:
             self._active = None
         report(0.98, "Füge Ton hinzu")
         final = mux_audio(silent, wav, self.work / silent.name.replace("_silent", ""))
-        exported = None
         info = {**asdict(req), "image": req.image.name, "motion_prompt": req.prompt, "seed": seed,
                 "steps": q["steps"], "cfg": q["cfg"], "lora": q["lora"], "width": w, "height": h,
                 "fps": req.fps, "audio_seconds": round(wav_duration(wav), 2), "voice": req.voice_id,
                 "filename": f"{safe_name(req.name)}.mp4", "models": self.cfg["engines"].get(req.engine, {})}
-        if prof:
+        return final, silent, info
+
+    def render(self, req: JobRequest, wav: Path, progress=None, keep_models: bool = False) -> tuple[Path, dict]:
+        """Video zu fertigem Audio erzeugen, Ton muxen, speichern. Gibt (Ergebnisordner, settings) zurück."""
+        report = progress or (lambda f, t: None)
+        final, silent, info = self._make_video(req, wav, report, keep_models)
+        prof = get_profile(self.cfg, req.profile)
+        if is_export(prof):
             target = self.check_target(dataclasses.replace(req, overwrite=True))
-            exported = export_mpeg(silent, wav, target, prof)
-            info["export"] = str(exported)
+            info["export"] = str(export_mpeg(silent, wav, target, prof))
         run_dir = save_run(self.outputs, final, wav, req.image, info, req.name)
         report(1.0, "Fertig")
         return run_dir, info
+
+    # --- Nachrichtensprecher: Absatz für Absatz ---------------------------------------------------
+    def _segment_audio(self, req: JobRequest, report) -> list[tuple[str, Path, float]]:
+        """Sprache aller Absätze (erst alle, dann die Videos). Mit Absatzpause am Ende jedes Absatzes außer dem letzten."""
+        prof = get_profile(self.cfg, req.profile)
+        paras = split_paragraphs(req.text)
+        if not paras:
+            raise ValueError("Bitte einen Text eingeben (Absätze durch eine Leerzeile trennen).")
+        if len(paras) > prof.get("max_segments", 30):
+            raise ValueError(f"Zu viele Absätze ({len(paras)}), erlaubt sind {prof.get('max_segments', 30)}.")
+        limit = prof.get("max_segment_seconds", self.cfg["limits"]["max_audio_seconds"])
+        out = []
+        for i, text in enumerate(paras, 1):
+            report(0.08 * (i - 1) / len(paras), f"Sprache: Absatz {i}/{len(paras)}")
+            try:
+                audio = self.prepare_audio(dataclasses.replace(req, text=text))
+            except AudioTooLongError as e:
+                raise AudioTooLongError(f"Absatz {i}: {e} Bitte den Absatz teilen (Leerzeile einfügen).") from e
+            wav, seconds = audio.path, audio.duration
+            pause = min(prof.get("paragraph_pause", 0.0), limit - seconds) if i < len(paras) else 0.0
+            if pause > 0.01:
+                wav = pad_audio(wav, wav.with_name(wav.stem + "_p.wav"), pause)
+                seconds += pause
+            out.append((text, wav, seconds))
+        return out
+
+    def preview_segments(self, req: JobRequest) -> tuple[Path, list[float]]:
+        """Probehören im Nachrichtensprecher-Profil: alle Absätze als eine Datei und die gemessenen Längen."""
+        parts = self._segment_audio(req, lambda f, t: None)
+        out = self.work / f"news_preview_{uuid.uuid4().hex[:8]}.wav"
+        list_file = out.with_suffix(".txt")
+        list_file.write_text("".join(f"file '{p}'\n" for _, p, _ in parts), encoding="utf-8")
+        _ffmpeg(["-f", "concat", "-safe", "0", "-i", str(list_file), "-ac", "1", "-c:a", "pcm_s16le", str(out)])
+        return out, [s for _, _, s in parts]
+
+    def run_segments(self, req: JobRequest, progress=None) -> tuple[Path, dict]:
+        """Längerer Text: je Absatz ein Video (gleicher Seed, Modelle bleiben geladen), dann zusammenschneiden."""
+        report = progress or (lambda f, t: None)
+        prof = get_profile(self.cfg, req.profile)
+        transition = req.transition or prof.get("transition", "cut")
+        crossfade = prof.get("crossfade_seconds", 0.3) if transition == "crossfade" else 0.0
+        req = dataclasses.replace(req, seed=req.seed if req.seed is not None else random.randint(0, 2**32 - 1))
+        engine = self.video_engines[req.engine]
+        with self._lock:
+            parts = self._segment_audio(req, report)
+            n, clips, infos = len(parts), [], []
+            try:
+                for i, (text, wav, seconds) in enumerate(parts, 1):
+                    def seg_report(f, t, i=i):
+                        report(0.08 + 0.87 * ((i - 1) + f) / n, f"Absatz {i}/{n}: {t}")
+
+                    final, _, info = self._make_video(dataclasses.replace(req, text=text), wav, seg_report,
+                                                      keep_models=i < n)
+                    clips.append(final)
+                    infos.append({"text": text, "seconds": round(seconds, 2)})
+            finally:
+                engine.keep_models = False
+                engine.release()
+            report(0.96, f"Schneide {n} Teile zusammen")
+            joined = concat_clips(clips, self.work / f"news_{uuid.uuid4().hex[:8]}.mp4", crossfade)
+            full_wav = joined.with_suffix(".wav")
+            _ffmpeg(["-i", str(joined), "-vn", "-ac", "1", "-c:a", "pcm_s16le", str(full_wav)])
+            info.update(text=req.text, paragraphs=infos, segments=n, transition=transition,
+                        audio_seconds=round(wav_duration(full_wav), 2), filename=f"{safe_name(req.name)}.mp4")
+            extra = {f"teil_{i:02d}.mp4": c for i, c in enumerate(clips, 1)}
+            run_dir = save_run(self.outputs, joined, full_wav, req.image, info, req.name, extra)
+            report(1.0, "Fertig")
+            return run_dir, info
 
     def run(self, req: JobRequest, progress=None) -> tuple[Path, dict]:
         """Einzeljob: Audio + Video. Fehler als Exceptions mit verständlicher Meldung."""

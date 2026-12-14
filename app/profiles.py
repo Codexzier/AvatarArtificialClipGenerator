@@ -17,8 +17,25 @@ def get_profile(cfg: dict, key: str) -> dict | None:
     if key == INDIVIDUAL or key not in cfg.get("profiles", {}):
         return None
     p = dict(cfg["profiles"][key])
-    p["size"] = cfg["video"]["resolutions"][p["resolution"]]
+    if "resolution" in p:
+        p["size"] = cfg["video"]["resolutions"][p["resolution"]]
     return p
+
+
+def is_export(p: dict | None) -> bool:
+    """Profil mit festem Zielformat und Export (z. B. Avatar Mondschürfer)."""
+    return bool(p) and "export_dir" in p
+
+
+def is_segments(p: dict | None) -> bool:
+    """Profil, das längeren Text absatzweise erzeugt und zusammenschneidet (Nachrichtensprecher)."""
+    return bool(p) and p.get("mode") == "segments"
+
+
+def split_paragraphs(text: str) -> list[str]:
+    """Absätze = durch Leerzeilen getrennte Blöcke; Zeilenumbrüche innerhalb eines Absatzes werden zu Leerzeichen."""
+    blocks = re.split(r"\n\s*\n", (text or "").strip())
+    return [" ".join(line.strip() for line in b.splitlines() if line.strip()) for b in blocks if b.strip()]
 
 
 def clip_id(name: str, default: str = "clip") -> str:

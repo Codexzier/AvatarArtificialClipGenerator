@@ -85,3 +85,35 @@ def extract_audio(src: Path, out: Path, seconds: float) -> Path | None:
         return None
     _ffmpeg(["-i", str(src), "-vn", "-t", f"{seconds:.3f}", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", str(out)])
     return out
+
+
+def pad_audio(src: Path, out: Path, seconds: float) -> Path:
+    """Hängt `seconds` Stille an."""
+    _ffmpeg(["-i", str(src), "-af", f"apad=pad_dur={seconds:.3f}", "-c:a", "pcm_s16le", str(out)])
+    return out
+
+
+def concat_clips(clips: list[Path], out: Path, crossfade: float = 0.0) -> Path:
+    """Fügt Clips gleicher Größe/Bildrate zusammen (H.264 + AAC). crossfade > 0: Bild und Ton überblenden."""
+    args = []
+    for c in clips:
+        args += ["-i", str(c)]
+    n = len(clips)
+    if n == 1:
+        _ffmpeg([*args, "-c", "copy", "-movflags", "+faststart", str(out)])
+        return out
+    if crossfade <= 0:
+        streams = "".join(f"[{i}:v][{i}:a]" for i in range(n))
+        graph = f"{streams}concat=n={n}:v=1:a=1[v][a]"
+    else:
+        parts, offset, v_prev, a_prev = [], 0.0, "[0:v]", "[0:a]"
+        for i in range(1, n):
+            offset += video_duration(clips[i - 1]) - crossfade
+            v_out, a_out = f"[v{i}]", f"[a{i}]"
+            parts.append(f"{v_prev}[{i}:v]xfade=transition=fade:duration={crossfade}:offset={offset:.3f}{v_out}")
+            parts.append(f"{a_prev}[{i}:a]acrossfade=d={crossfade}{a_out}")
+            v_prev, a_prev = v_out, a_out
+        graph = ";".join(parts) + f";{v_prev}null[v];{a_prev}anull[a]"
+    _ffmpeg([*args, "-filter_complex", graph, "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-crf", "16",
+             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(out)])
+    return out

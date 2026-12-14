@@ -16,7 +16,7 @@ from app.jobs import JobRequest, Pipeline, suggest_resolution
 from app.v2v import V2VPipeline, V2VRequest
 from app.pipeline import AudioTooLongError
 from app.storage import safe_name
-from app.profiles import INDIVIDUAL, clip_id, get_profile, profile_choices
+from app.profiles import INDIVIDUAL, clip_id, get_profile, is_export, is_segments, profile_choices, split_paragraphs
 from app.sysinfo import memory_hint
 
 QUALITY_LABELS = {"preview": "Vorschau (2 s)", "fast": "Schnell", "normal": "Normal", "high": "Hoch"}
@@ -46,7 +46,24 @@ CSS = """
 .gradio-container .tab-wrapper, .gradio-container .tab-container {height: 32px !important;}
 .gradio-container .tabitem {padding: 2px 0 !important;}
 footer {display: none !important;}
+.gradio-container button[role="tab"]:disabled {display: none !important;}
 """
+
+
+def paragraph_info(text: str, cfg: dict, prof: dict, speed: float = 1.0) -> str:
+    """Nachrichtensprecher: geschätzte Länge je Absatz und Restzeit bis zur Grenze."""
+    cps = cfg["limits"]["chars_per_second"] * max(speed or 1.0, 0.1)
+    limit = prof.get("max_segment_seconds", cfg["limits"]["max_audio_seconds"])
+    paras = split_paragraphs(text)
+    if not paras:
+        return f"Absätze durch eine Leerzeile trennen · je Absatz max. {limit} s (ca. {int(cps * limit)} Zeichen)"
+    rows = []
+    for i, para in enumerate(paras, 1):
+        est = len(para) / cps
+        state = "⚠️ zu lang, bitte teilen" if est > limit else f"noch ca. {limit - est:.1f} s frei"
+        rows.append(f"Absatz {i}: ≈ {est:.1f} s · {state}")
+    total = sum(len(x) for x in paras) / cps
+    return "  \n".join(rows) + f"  \n**Gesamt ≈ {total:.0f} s in {len(paras)} Teilen** (genau: Probehören)"
 
 
 def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
@@ -118,6 +135,8 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                     with gr.Row():
                         seed = gr.Number(value=0, precision=0, label="Seed")
                         random_seed = gr.Checkbox(value=True, label="Zufälliger Seed")
+                    transition = gr.Dropdown([("Harter Schnitt", "cut"), ("Überblendung", "crossfade")], value="cut",
+                                             label="Übergang zwischen Absätzen", visible=False)
                     export_dir = gr.Textbox(label="Zielordner der .mpg-Datei (Profil)", visible=False)
                     overwrite = gr.Checkbox(value=False, label="Vorhandene Clips überschreiben", visible=False)
                     template = gr.Dropdown(list(templates), value=next(iter(templates)), label="Vorlage")
@@ -126,7 +145,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                                          label="Video-Engine")
                 res_hint = gr.Markdown()
 
-            with gr.Tab("Video→Video", id="v2v", visible=v2v is not None):
+            with gr.Tab("Video→Video", id="v2v", visible=v2v is not None) as tab_v2v:
                 vc = cfg.get("v2v", {})
                 with gr.Row():
                     v_in = gr.Video(label=f"Eingabe-Clip (max. {vc.get('max_seconds', 5)} s)", sources=["upload"],
@@ -156,7 +175,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                         v_random = gr.Checkbox(value=True, label="Zufälliger Seed")
                     v_audio = gr.Checkbox(value=True, label="Ton des Eingabe-Clips übernehmen")
 
-            with gr.Tab("Liste", id="liste"):
+            with gr.Tab("Liste", id="liste") as tab_list:
                 jobs = gr.Dataframe(headers=["Dateiname", "Text", "Status"], datatype=["str", "str", "str"],
                                     value=[["", "", ""]], type="array", column_count=(3, "fixed"), row_count=1,
                                     interactive=True, static_columns=[2], wrap=True, max_height=130,
@@ -186,24 +205,42 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                     h_json = gr.Code(language="json", show_label=False)
 
         # --- Ereignisse ------------------------------------------------------------------------
-        text.change(lambda t: char_info(t, cfg), text, counter)
+        def text_info(t, prof_key, sp):
+            prof = get_profile(cfg, prof_key)
+            return paragraph_info(t, cfg, prof, sp) if is_segments(prof) else char_info(t, cfg)
+
+        text.change(text_info, [text, profile, speed], counter)
+        speed.change(text_info, [text, profile, speed], counter)
         template.change(lambda t: templates[t], template, prompt)
         resolution.change(lambda r: HINT_720 if r.startswith("720") else "", resolution, res_hint)
         image.change(lambda p, prof: gr.update(value=suggest_resolution(Path(p), v["resolutions"]))
                      if p and prof == INDIVIDUAL else gr.update(), [image, profile], resolution)
 
-        def on_profile(key):
+        def on_profile(key, t, sp):
             prof = get_profile(cfg, key)
-            if not prof:
-                return (gr.update(interactive=True), gr.update(interactive=True), gr.update(visible=False),
-                        gr.update(visible=False), gr.update(visible=False), gr.update(visible=False))
+            news = is_segments(prof)
+            hide = gr.update(visible=False)
+            # Gradio 6 blendet Tabs per Update nicht aus; deaktivierte Tabs versteckt stattdessen das CSS
+            common = (gr.update(interactive=not news), gr.update(interactive=not news),
+                      gr.update(visible=news), gr.update(lines=8 if news else 3, max_lines=14 if news else 3,
+                      placeholder="Absätze durch eine Leerzeile trennen …" if news else "Text, den die Figur sagt …"),
+                      text_info(t, key, sp))
+            if news:
+                info = (f"**{prof['label']}:** je Absatz ein Video (max. {prof['max_segment_seconds']} s), "
+                        "am Ende zusammengeschnitten")
+                return (gr.update(interactive=True), gr.update(interactive=True),
+                        gr.update(visible=True, label="Dateiname", value="nachrichten"),
+                        gr.update(value=info, visible=True), hide, hide, *common)
+            if not is_export(prof):
+                return (gr.update(interactive=True), gr.update(interactive=True), hide, hide, hide, hide, *common)
             info = (f"**{prof['label']}:** {prof['size'][0]}×{prof['size'][1]} · {prof['fps']} fps · MPEG-1/MP2 "
                     f"{prof['audio_rate'] // 1000} kHz mono · `.mpg` · max. {prof['max_seconds']} s")
             return (gr.update(value=prof["resolution"], interactive=False), gr.update(value=prof["fps"], interactive=False),
-                    gr.update(visible=True), gr.update(value=info, visible=True),
-                    gr.update(value=prof["export_dir"], visible=True), gr.update(visible=True))
+                    gr.update(visible=True, label="Clip-ID (Dateiname)", value=""), gr.update(value=info, visible=True),
+                    gr.update(value=prof["export_dir"], visible=True), gr.update(visible=True), *common)
 
-        profile.change(on_profile, profile, [resolution, fps, clip, profile_info, export_dir, overwrite])
+        profile.change(on_profile, [profile, text, speed], [resolution, fps, clip, profile_info, export_dir, overwrite,
+                                                            tab_v2v, tab_list, transition, text, counter])
 
         voice.change(lambda vid: gr.update(visible=(vid or "").startswith("chatterbox/")), voice, cb_row)
 
@@ -219,10 +256,17 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
 
         ref_save.click(do_save_voice, [ref_audio, ref_name], [voice, status])
 
-        def do_listen(t, vid, sp, pa, ef, ex, cw):
+        def do_listen(t, vid, sp, pa, ef, ex, cw, prof_key, ql):
             if not (t or "").strip():
                 raise gr.Error("Bitte zuerst einen Text eingeben.")
             try:
+                if is_segments(get_profile(cfg, prof_key)):
+                    req = JobRequest(Path("."), t, vid, sp, pa, ef, "", "", "fast", profile=prof_key,
+                                     expressiveness=ex, cfg_weight=cw)
+                    wav, lengths = pipeline.preview_segments(req)
+                    detail = " · ".join(f"{i}: {s:.1f} s" for i, s in enumerate(lengths, 1))
+                    return (gr.update(value=str(wav), visible=True),
+                            f"Probe: **{sum(lengths):.1f} s** in {len(lengths)} Absätzen ({detail})")
                 r = pipeline.preview_audio(t, vid, sp, pa, ef, expressiveness=ex, cfg_weight=cw)
             except AudioTooLongError as e:
                 raise gr.Error(str(e))
@@ -231,35 +275,39 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
             return (gr.update(value=str(r.path), visible=True),
                     f"Probe: **{r.duration:.1f} s** (maximal {cfg['limits']['max_audio_seconds']} s)")
 
-        listen.click(do_listen, [text, voice, speed, pause, effect, expressiveness, cfg_weight], [listen_audio, status])
+        listen.click(do_listen, [text, voice, speed, pause, effect, expressiveness, cfg_weight, profile, quality],
+                     [listen_audio, status])
 
         def do_generate(img, t, vid, sp, pa, ef, pr, res, ql, sd, rnd, eng, fps_, prof_key, cid, exp, over, ex, cw,
-                        progress=gr.Progress()):
+                        trans, progress=gr.Progress()):
             if not img:
                 raise gr.Error("Bitte ein Bild hochladen.")
             if not (t or "").strip():
                 raise gr.Error("Bitte einen Text eingeben.")
             prof = get_profile(cfg, prof_key)
-            if prof and not clip_id(cid, ""):
+            export, news = is_export(prof), is_segments(prof)
+            if export and not clip_id(cid, ""):
                 raise gr.Error("Bitte eine Clip-ID eingeben (z. B. clip_capsules_start).")
+            name = clip_id(cid) if export else safe_name(cid, "nachrichten") if news else "video"
             req = JobRequest(Path(img), t, vid, sp, pa, ef, pr, res, ql, None if rnd else int(sd), eng, int(fps_),
-                             name=clip_id(cid) if prof else "video", profile=prof_key,
-                             export_dir=(exp or None) if prof else None, overwrite=bool(over),
-                             expressiveness=ex, cfg_weight=cw)
+                             name=name, profile=prof_key, export_dir=(exp or None) if export else None,
+                             overwrite=bool(over), expressiveness=ex, cfg_weight=cw, transition=trans if news else None)
             try:
-                run_dir, info = pipeline.run(req, lambda f, d: progress(f, desc=d))
+                run = pipeline.run_segments if news else pipeline.run
+                run_dir, info = run(req, lambda f, d: progress(f, desc=d))
             except ComfyCancelled:
                 return None, "Abgebrochen.", "Abgebrochen.", gr.Tabs()
             except (AudioTooLongError, ValueError, RuntimeError, FileExistsError) as e:
                 raise gr.Error(str(e))
             msg = (f"Fertig: `{run_dir.name}` · Seed {info['seed']} · "
                    f"{info['audio_seconds']} s · {info['width']}x{info['height']} · {info['fps']} fps"
+                   + (f" · {info['segments']} Teile" if info.get("segments") else "")
                    + (f" · exportiert: `{info['export']}`" if info.get("export") else ""))
             return str(run_dir / info["filename"]), msg, msg, gr.Tabs(selected="ergebnis")
 
         go.click(do_generate, [image, text, voice, speed, pause, effect, prompt, resolution, quality, seed,
                                random_seed, engine, fps, profile, clip, export_dir, overwrite, expressiveness,
-                               cfg_weight],
+                               cfg_weight, transition],
                  [video, result_info, status, tabs], concurrency_limit=1, concurrency_id="gpu",
                  show_progress_on=[status])
         stop.click(runner.cancel, None, None, queue=False)

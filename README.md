@@ -78,6 +78,14 @@ scripts/start.sh        # startet ComfyUI (falls nicht schon aktiv) und die App 
   überschreiben“ ersetzt. In der Liste ist die Spalte „Dateiname“ die Clip-ID. Zusätzlich bleibt im Ergebnisordner
   (`outputs/…`) die MP4-Fassung zur Ansicht. Die Qualität (`video_qscale: 3`) und die Audiobitrate (96 kbit/s) sind
   Startwerte, weil die Bitrate im Spiel nicht festgelegt war.
+- **Profil „Nachrichtensprecher“:** für längere Texte. Absätze werden durch eine Leerzeile getrennt; unter dem Textfeld
+  steht für jeden Absatz die geschätzte Länge und wie viel Zeit bis zur Grenze von 10 s bleibt („Probehören“ misst genau).
+  Ablauf: erst wird die Sprache aller Absätze erzeugt (ein zu langer Absatz bricht vor dem ersten Video ab), dann je
+  Absatz ein Video mit demselben Bild und Seed (Modelle bleiben geladen), am Ende werden alle Teile zusammengeschnitten
+  (harter Schnitt oder Überblendung, im Klappmenü „Mehr“). Nach jedem Absatz außer dem letzten folgen 0,4 s Stille.
+  Die Tabs „Video→Video“ und „Liste“ sind in diesem Profil ausgeblendet. Ergebnis: `<Dateiname>.mp4` plus die Einzelteile
+  `teil_01.mp4 …` im Ergebnisordner. Einstellungen in `config.yaml` unter `profiles.nachrichtensprecher`.
+  Grenze: Jeder Teil beginnt wieder beim Ausgangsbild; an den Schnitten kann die Kopfhaltung springen.
 - **Verlauf:** bisherige Clips mit ihren Einstellungen (`outputs/<Datum_Uhrzeit>/`).
 - Fehlt Auslagerungsspeicher (Swap < 8 GB bei < 48 GB RAM), zeigt die App einen Hinweis.
 

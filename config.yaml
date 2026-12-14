@@ -81,6 +81,14 @@ profiles:
     audio_channels: 1
     audio_bitrate: 96k
     export_dir: outputs/mondschuerfer   # später auf assets/clips des Spiels stellen
+  nachrichtensprecher:
+    label: "Nachrichtensprecher"
+    mode: segments           # längerer Text: je Absatz ein Video, am Ende zusammengeschnitten
+    max_segment_seconds: 10  # Grenze je Absatz (Wan 2.2 S2V)
+    max_segments: 30
+    paragraph_pause: 0.4     # Sekunden Stille am Ende jedes Absatzes (Figur bleibt im Bild)
+    transition: cut          # cut = harter Schnitt, crossfade = Überblendung
+    crossfade_seconds: 0.3
 
 # Video -> Video (Tab "Video→Video"): Wan 2.2 Fun Control 5B, 24 fps, max. 5 s
 v2v:

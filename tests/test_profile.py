@@ -40,7 +40,7 @@ def req(img, name, text="a" * 40, **kw):
 
 def test_choices_and_profile_values():
     cfg = load_config()
-    assert [c[1] for c in profile_choices(cfg)] == ["individuell", "mondschuerfer"]
+    assert [c[1] for c in profile_choices(cfg)] == ["individuell", "mondschuerfer", "nachrichtensprecher"]
     assert profile_choices(cfg)[1][0] == "Avatar Mondschürfer"
     p = get_profile(cfg, "mondschuerfer")
     assert p["size"] == [480, 480] and p["fps"] == 30 and p["audio_rate"] == 32000 and p["audio_channels"] == 1
