@@ -101,3 +101,15 @@ def test_pipeline_releases_tts_before_video(tmp_path):
     assert Rel.released == 1
     saved = json.loads(next((tmp_path / "o").glob("*/settings.json")).read_text())
     assert saved["expressiveness"] == 0.9 and saved["cfg_weight"] == 0.2
+
+
+def test_status_messages_loading_and_sentences(engine, tmp_path):
+    seen = []
+    engine.status = seen.append
+    v = Voice("chatterbox/eingebaut", "chatterbox", "x", None)
+    engine.synthesize("Eins. Zwei.", v, TTSSettings(), tmp_path / "o.wav")
+    assert seen[0].startswith("Lade Chatterbox-Modell") and seen[1].startswith("Chatterbox-Modell geladen")
+    assert seen[2:] == ["Chatterbox spricht Satz 1/2", "Chatterbox spricht Satz 2/2"]
+    seen.clear()
+    engine.synthesize("Drei.", v, TTSSettings(), tmp_path / "o2.wav")
+    assert seen == ["Chatterbox spricht Satz 1/1"]  # Modell bleibt geladen: keine Lademeldung mehr

@@ -21,6 +21,11 @@ class TTSSettings:
 
 class TTSEngine(ABC):
     name: str
+    status = None  # optional: Funktion(text) für Statusmeldungen, z. B. "Lade Modell …"
+
+    def _say(self, message: str) -> None:
+        if self.status:
+            self.status(message)
 
     @abstractmethod
     def list_voices(self, voices_dir: Path) -> list[Voice]:

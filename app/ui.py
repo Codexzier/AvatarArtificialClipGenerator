@@ -1,5 +1,7 @@
 """Gradio-Oberfläche. Engines kommen von außen (Pipeline), die UI kennt keine konkrete Engine."""
+import html
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -12,7 +14,7 @@ from app.config import resolve_path
 from app.history import list_runs
 from app.tts.chatterbox_engine import add_reference_voice
 from app.engines.wan_fun_control import CONTROL_MODES
-from app.jobs import JobRequest, Pipeline, suggest_resolution
+from app.jobs import JobRequest, Pipeline, SegmentProgress, suggest_resolution
 from app.v2v import V2VPipeline, V2VRequest
 from app.pipeline import AudioTooLongError
 from app.storage import safe_name
@@ -66,6 +68,60 @@ def paragraph_info(text: str, cfg: dict, prof: dict, speed: float = 1.0) -> str:
     return "  \n".join(rows) + f"  \n**Gesamt ≈ {total:.0f} s in {len(paras)} Teilen** (genau: Probehören)"
 
 
+def run_in_background(fn):
+    """Führt fn(report) in einem Thread aus und liefert laufend (Anteil, Text), damit die Oberfläche Statusmeldungen
+    als Text anzeigen kann (z. B. „Lade Chatterbox-Modell …“). Rückgabewert des Generators: Ergebnis von fn."""
+    state, result = {"f": 0.0, "t": "Starte …"}, {}
+
+    def report(f, t):
+        if f is not None:
+            state["f"] = f
+        state["t"] = t
+
+    def work():
+        try:
+            result["ok"] = fn(report)
+        except Exception as e:  # im Haupt-Thread ausgewertet
+            result["error"] = e
+
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
+    while worker.is_alive():
+        yield state["f"], state["t"]
+        worker.join(0.5)
+    if "error" in result:
+        raise result["error"]
+    return result["ok"]
+
+
+def follow(gen, show):
+    """Reicht die Zwischenstände von run_in_background als UI-Ausgaben weiter und gibt das Ergebnis zurück."""
+    while True:
+        try:
+            f, t = next(gen)
+        except StopIteration as stop:
+            return stop.value
+        yield show(f, t)
+
+
+def segment_html(tracker) -> str:
+    """Fortschritt je Absatz als kompakte Liste mit eigenem Balken."""
+    colors = {"fertig": "#2e9d5b", "Fehler": "#d64545", "Abgebrochen": "#b07a00"}
+    rows = [f'<div style="font-size:12px;margin-bottom:4px"><b>{tracker.overall * 100:.0f} %</b> · '
+            f'{html.escape(tracker.message)}</div>']
+    for i, it in enumerate(tracker.items, 1):
+        state, frac = it["state"], it["frac"]
+        text = html.escape(it["text"][:48] + ("…" if len(it["text"]) > 48 else ""))
+        detail = html.escape(it["detail"])
+        color = colors.get(state, "#6d5dfc")
+        rows.append(
+            f'<div style="font-size:11px;margin:2px 0"><b>Absatz {i}</b> · {html.escape(state)}'
+            f'{" · " + detail if detail else ""}<br><span style="opacity:.7">{text}</span>'
+            f'<div style="height:5px;border-radius:3px;background:rgba(128,128,128,.25)">'
+            f'<div style="height:5px;border-radius:3px;width:{frac * 100:.0f}%;background:{color}"></div></div></div>')
+    return "".join(rows)
+
+
 def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
     cfg = pipeline.cfg
     v = cfg["video"]
@@ -111,6 +167,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                     go = gr.Button("🎬 Erzeugen", variant="primary", scale=3)
                     stop = gr.Button("⏹", variant="stop", scale=1, min_width=40)
                 status = gr.Markdown()
+                seg_panel = gr.HTML(visible=False)
                 listen_audio = gr.Audio(show_label=False, interactive=False, autoplay=True, visible=False)
                 with gr.Accordion("Mehr: Tempo, Seed, Bewegung, Engine", open=False):
                     with gr.Row():
@@ -224,7 +281,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
             common = (gr.update(interactive=not news), gr.update(interactive=not news),
                       gr.update(visible=news), gr.update(lines=8 if news else 3, max_lines=14 if news else 3,
                       placeholder="Absätze durch eine Leerzeile trennen …" if news else "Text, den die Figur sagt …"),
-                      text_info(t, key, sp))
+                      text_info(t, key, sp), gr.update(visible=news, value=""))
             if news:
                 info = (f"**{prof['label']}:** je Absatz ein Video (max. {prof['max_segment_seconds']} s), "
                         "am Ende zusammengeschnitten")
@@ -240,7 +297,8 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                     gr.update(value=prof["export_dir"], visible=True), gr.update(visible=True), *common)
 
         profile.change(on_profile, [profile, text, speed], [resolution, fps, clip, profile_info, export_dir, overwrite,
-                                                            tab_v2v, tab_list, transition, text, counter])
+                                                            tab_v2v, tab_list, transition, text, counter,
+                                                            seg_panel])
 
         voice.change(lambda vid: gr.update(visible=(vid or "").startswith("chatterbox/")), voice, cb_row)
 
@@ -259,27 +317,34 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
         def do_listen(t, vid, sp, pa, ef, ex, cw, prof_key, ql):
             if not (t or "").strip():
                 raise gr.Error("Bitte zuerst einen Text eingeben.")
-            try:
-                if is_segments(get_profile(cfg, prof_key)):
+            news = is_segments(get_profile(cfg, prof_key))
+
+            def task(report):
+                say = lambda message: report(None, message)  # noqa: E731
+                if news:
                     req = JobRequest(Path("."), t, vid, sp, pa, ef, "", "", "fast", profile=prof_key,
                                      expressiveness=ex, cfg_weight=cw)
-                    wav, lengths = pipeline.preview_segments(req)
-                    detail = " · ".join(f"{i}: {s:.1f} s" for i, s in enumerate(lengths, 1))
-                    return (gr.update(value=str(wav), visible=True),
-                            f"Probe: **{sum(lengths):.1f} s** in {len(lengths)} Absätzen ({detail})")
-                r = pipeline.preview_audio(t, vid, sp, pa, ef, expressiveness=ex, cfg_weight=cw)
-            except AudioTooLongError as e:
+                    return pipeline.preview_segments(req, say)
+                return pipeline.preview_audio(t, vid, sp, pa, ef, expressiveness=ex, cfg_weight=cw, status=say)
+
+            try:
+                result = yield from follow(run_in_background(task), lambda f, msg: (gr.update(), f"⏳ {msg}"))
+            except (AudioTooLongError, ValueError, RuntimeError) as e:
                 raise gr.Error(str(e))
-            except (ValueError, RuntimeError) as e:
-                raise gr.Error(str(e))
-            return (gr.update(value=str(r.path), visible=True),
-                    f"Probe: **{r.duration:.1f} s** (maximal {cfg['limits']['max_audio_seconds']} s)")
+            if news:
+                wav, lengths = result
+                detail = " · ".join(f"{i}: {s:.1f} s" for i, s in enumerate(lengths, 1))
+                yield (gr.update(value=str(wav), visible=True),
+                       f"Probe: **{sum(lengths):.1f} s** in {len(lengths)} Absätzen ({detail})")
+                return
+            yield (gr.update(value=str(result.path), visible=True),
+                   f"Probe: **{result.duration:.1f} s** (maximal {cfg['limits']['max_audio_seconds']} s)")
 
         listen.click(do_listen, [text, voice, speed, pause, effect, expressiveness, cfg_weight, profile, quality],
                      [listen_audio, status])
 
         def do_generate(img, t, vid, sp, pa, ef, pr, res, ql, sd, rnd, eng, fps_, prof_key, cid, exp, over, ex, cw,
-                        trans, progress=gr.Progress()):
+                        trans):
             if not img:
                 raise gr.Error("Bitte ein Bild hochladen.")
             if not (t or "").strip():
@@ -292,23 +357,45 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
             req = JobRequest(Path(img), t, vid, sp, pa, ef, pr, res, ql, None if rnd else int(sd), eng, int(fps_),
                              name=name, profile=prof_key, export_dir=(exp or None) if export else None,
                              overwrite=bool(over), expressiveness=ex, cfg_weight=cw, transition=trans if news else None)
+            tracker, result = SegmentProgress(), {}
+
+            def work():
+                try:
+                    result["ok"] = pipeline.run_segments(req, None, tracker)
+                except Exception as e:  # im Haupt-Thread ausgewertet
+                    result["error"] = e
+
             try:
-                run = pipeline.run_segments if news else pipeline.run
-                run_dir, info = run(req, lambda f, d: progress(f, desc=d))
+                if news:  # eigener Thread, damit die Absatz-Balken laufend aktualisiert werden
+                    worker = threading.Thread(target=work, daemon=True)
+                    worker.start()
+                    while worker.is_alive():
+                        yield (gr.update(), gr.update(), f"{tracker.overall * 100:.0f} % · {tracker.message}",
+                               gr.update(), segment_html(tracker))
+                        worker.join(0.7)
+                    if "error" in result:
+                        raise result["error"]
+                    run_dir, info = result["ok"]
+                else:
+                    run_dir, info = yield from follow(
+                        run_in_background(lambda report: pipeline.run(req, report)),
+                        lambda f, msg: (gr.update(), gr.update(), f"{f * 100:.0f} % · {msg}", gr.update(), ""))
             except ComfyCancelled:
-                return None, "Abgebrochen.", "Abgebrochen.", gr.Tabs()
+                yield None, "Abgebrochen.", "Abgebrochen.", gr.Tabs(), segment_html(tracker) if news else ""
+                return
             except (AudioTooLongError, ValueError, RuntimeError, FileExistsError) as e:
                 raise gr.Error(str(e))
             msg = (f"Fertig: `{run_dir.name}` · Seed {info['seed']} · "
                    f"{info['audio_seconds']} s · {info['width']}x{info['height']} · {info['fps']} fps"
                    + (f" · {info['segments']} Teile" if info.get("segments") else "")
                    + (f" · exportiert: `{info['export']}`" if info.get("export") else ""))
-            return str(run_dir / info["filename"]), msg, msg, gr.Tabs(selected="ergebnis")
+            yield (str(run_dir / info["filename"]), msg, msg, gr.Tabs(selected="ergebnis"),
+                   segment_html(tracker) if news else "")
 
         go.click(do_generate, [image, text, voice, speed, pause, effect, prompt, resolution, quality, seed,
                                random_seed, engine, fps, profile, clip, export_dir, overwrite, expressiveness,
                                cfg_weight, transition],
-                 [video, result_info, status, tabs], concurrency_limit=1, concurrency_id="gpu",
+                 [video, result_info, status, tabs, seg_panel], concurrency_limit=1, concurrency_id="gpu",
                  show_progress_on=[status])
         stop.click(runner.cancel, None, None, queue=False)
         stop_list.click(runner.cancel, None, None, queue=False)

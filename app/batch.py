@@ -106,7 +106,8 @@ class BatchRunner:
             try:
                 req = dataclasses.replace(template, text=it.text, name=it.name)
                 self.pipeline.check_target(req)
-                audio = self.pipeline.prepare_audio(req)
+                audio = self.pipeline.prepare_audio(
+                    req, lambda m, i=i: setattr(self, "message", f"Sprache {i}/{len(self.items)}: {m}"))
                 it.audio, it.status, it.detail = audio.path, AUDIO_OK, f"{audio.duration:.1f} s"
             except (AudioTooLongError, ValueError, RuntimeError, FileExistsError) as e:
                 it.status, it.detail = FAILED, str(e)

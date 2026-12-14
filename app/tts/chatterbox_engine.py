@@ -55,6 +55,7 @@ class ChatterboxEngine(TTSEngine):
             return self._proc
         if not self.python.exists():
             raise RuntimeError("Chatterbox ist nicht installiert (scripts/install_chatterbox.sh).")
+        self._say("Lade Chatterbox-Modell auf die GPU … (beim ersten Mal bis zu einer Minute)")
         self._proc = subprocess.Popen(
             [str(self.python), "-I", str(self.worker), "--models", str(self.models), "--model", self.model],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
@@ -62,6 +63,7 @@ class ChatterboxEngine(TTSEngine):
         if not hello.get("ready"):
             self.release()
             raise RuntimeError(f"Chatterbox konnte nicht starten: {hello.get('error', 'unbekannter Fehler')}")
+        self._say(f"Chatterbox-Modell geladen ({hello.get('device', '?')})")
         return self._proc
 
     def _read(self, timeout: float) -> dict:
@@ -104,7 +106,9 @@ class ChatterboxEngine(TTSEngine):
             raise ValueError("Der Text ist leer.")
         parts, rate = [], None
         with self._lock:
+            self._start()  # lädt das Modell bei Bedarf (mit Statusmeldung)
             for i, sentence in enumerate(sentences):
+                self._say(f"Chatterbox spricht Satz {i + 1}/{len(sentences)}")
                 part = out_path.with_name(f"{out_path.stem}_s{i}.wav")
                 resp = self._request(text=sentence, out=str(part), ref=str(voice.path) if voice.path else None,
                                      language=self.language, exaggeration=settings.expressiveness,

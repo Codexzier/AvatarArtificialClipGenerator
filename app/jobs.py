@@ -3,7 +3,7 @@ import dataclasses
 import random
 import uuid
 import threading
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from PIL import Image
@@ -39,6 +39,21 @@ class JobRequest:
     overwrite: bool = False         # Profil: vorhandene Datei im Zielordner überschreiben
     expressiveness: float = 0.5     # Chatterbox: Ausdruck
     cfg_weight: float = 0.5         # Chatterbox: Stimmführung
+
+
+@dataclass
+class SegmentProgress:
+    """Fortschritt je Absatz (Nachrichtensprecher) für die Anzeige; wird vom Arbeits-Thread aktualisiert."""
+    items: list = field(default_factory=list)
+    overall: float = 0.0
+    message: str = ""
+
+    def start(self, paragraphs: list[str]) -> None:
+        self.items = [{"text": t, "state": "wartet", "frac": 0.0, "detail": ""} for t in paragraphs]
+
+    def update(self, number: int, **values) -> None:
+        if 0 < number <= len(self.items):
+            self.items[number - 1].update(values)
 
 
 def suggest_resolution(image: Path, resolutions: dict) -> str:
@@ -78,14 +93,19 @@ class Pipeline:
 
     def preview_audio(self, text: str, voice_id: str, speed: float, pause: float, effect: str,
                       profile: str = "individuell", expressiveness: float = 0.5,
-                      cfg_weight: float = 0.5) -> AudioResult:
+                      cfg_weight: float = 0.5, status=None) -> AudioResult:
         v = self._voice(voice_id)
         limit = self.cfg["limits"]["max_audio_seconds"]
         prof = get_profile(self.cfg, profile)
         if prof:
             limit = min(limit, prof.get("max_seconds") or prof.get("max_segment_seconds") or limit)
-        return make_audio(text, self.tts[v.engine], v, TTSSettings(speed, pause, expressiveness, cfg_weight), effect,
-                          self.work, limit)
+        engine = self.tts[v.engine]
+        engine.status = status  # z. B. "Lade Chatterbox-Modell …" in der Oberfläche anzeigen
+        try:
+            return make_audio(text, engine, v, TTSSettings(speed, pause, expressiveness, cfg_weight), effect,
+                              self.work, limit)
+        finally:
+            engine.status = None
 
     def check_target(self, req: JobRequest) -> Path | None:
         """Profil: Zieldatei bestimmen; vorhandene Dateien werden nicht stillschweigend überschrieben."""
@@ -103,10 +123,10 @@ class Pipeline:
         if self._active:
             self._active.cancel()
 
-    def prepare_audio(self, req: JobRequest) -> AudioResult:
+    def prepare_audio(self, req: JobRequest, status=None) -> AudioResult:
         """Sprache erzeugen (CPU); in der Vorschau-Stufe auf die Testlänge gekürzt."""
         audio = self.preview_audio(req.text, req.voice_id, req.speed, req.pause, req.effect, req.profile,
-                                   req.expressiveness, req.cfg_weight)
+                                   req.expressiveness, req.cfg_weight, status)
         limit = self.cfg["video"]["quality"][req.quality].get("max_seconds")
         if limit and audio.duration > limit:
             return AudioResult(trim_audio(audio.path, audio.path.with_name(audio.path.stem + "_trim.wav"), limit), limit)
@@ -152,7 +172,8 @@ class Pipeline:
         return run_dir, info
 
     # --- Nachrichtensprecher: Absatz für Absatz ---------------------------------------------------
-    def _segment_audio(self, req: JobRequest, report) -> list[tuple[str, Path, float]]:
+    def _segment_audio(self, req: JobRequest, report, tracker: "SegmentProgress | None" = None
+                       ) -> list[tuple[str, Path, float]]:
         """Sprache aller Absätze (erst alle, dann die Videos). Mit Absatzpause am Ende jedes Absatzes außer dem letzten."""
         prof = get_profile(self.cfg, req.profile)
         paras = split_paragraphs(req.text)
@@ -161,48 +182,78 @@ class Pipeline:
         if len(paras) > prof.get("max_segments", 30):
             raise ValueError(f"Zu viele Absätze ({len(paras)}), erlaubt sind {prof.get('max_segments', 30)}.")
         limit = prof.get("max_segment_seconds", self.cfg["limits"]["max_audio_seconds"])
+        tracker = tracker or SegmentProgress()
+        tracker.start(paras)
         out = []
         for i, text in enumerate(paras, 1):
-            report(0.08 * (i - 1) / len(paras), f"Sprache: Absatz {i}/{len(paras)}")
+            frac = 0.08 * (i - 1) / len(paras)
+            report(frac, f"Sprache: Absatz {i}/{len(paras)}")
+            tracker.update(i, state="Sprache", detail="wird erzeugt")
+
+            def status(message, i=i, frac=frac):
+                tracker.update(i, detail=message)
+                report(frac, f"Absatz {i}: {message}")
+
             try:
-                audio = self.prepare_audio(dataclasses.replace(req, text=text))
+                audio = self.prepare_audio(dataclasses.replace(req, text=text), status)
             except AudioTooLongError as e:
+                tracker.update(i, state="Fehler", detail="zu lang")
                 raise AudioTooLongError(f"Absatz {i}: {e} Bitte den Absatz teilen (Leerzeile einfügen).") from e
+            except Exception as e:
+                tracker.update(i, state="Fehler", detail=str(e)[:80])
+                raise
             wav, seconds = audio.path, audio.duration
             pause = min(prof.get("paragraph_pause", 0.0), limit - seconds) if i < len(paras) else 0.0
             if pause > 0.01:
                 wav = pad_audio(wav, wav.with_name(wav.stem + "_p.wav"), pause)
                 seconds += pause
+            tracker.update(i, state="Sprache fertig", detail=f"{seconds:.1f} s")
             out.append((text, wav, seconds))
         return out
 
-    def preview_segments(self, req: JobRequest) -> tuple[Path, list[float]]:
+    def preview_segments(self, req: JobRequest, status=None) -> tuple[Path, list[float]]:
         """Probehören im Nachrichtensprecher-Profil: alle Absätze als eine Datei und die gemessenen Längen."""
-        parts = self._segment_audio(req, lambda f, t: None)
+        parts = self._segment_audio(req, lambda f, t: status(t) if status else None)
         out = self.work / f"news_preview_{uuid.uuid4().hex[:8]}.wav"
         list_file = out.with_suffix(".txt")
         list_file.write_text("".join(f"file '{p}'\n" for _, p, _ in parts), encoding="utf-8")
         _ffmpeg(["-f", "concat", "-safe", "0", "-i", str(list_file), "-ac", "1", "-c:a", "pcm_s16le", str(out)])
         return out, [s for _, _, s in parts]
 
-    def run_segments(self, req: JobRequest, progress=None) -> tuple[Path, dict]:
-        """Längerer Text: je Absatz ein Video (gleicher Seed, Modelle bleiben geladen), dann zusammenschneiden."""
-        report = progress or (lambda f, t: None)
+    def run_segments(self, req: JobRequest, progress=None, tracker: "SegmentProgress | None" = None
+                     ) -> tuple[Path, dict]:
+        """Längerer Text: je Absatz ein Video (gleicher Seed, Modelle bleiben geladen), dann zusammenschneiden.
+        `tracker` erhält den Fortschritt je Absatz (für die Anzeige in der Oberfläche)."""
+        tracker = tracker or SegmentProgress()
+
+        def report(f, t):
+            tracker.overall, tracker.message = f, t
+            if progress:
+                progress(f, t)
+
         prof = get_profile(self.cfg, req.profile)
         transition = req.transition or prof.get("transition", "cut")
         crossfade = prof.get("crossfade_seconds", 0.3) if transition == "crossfade" else 0.0
         req = dataclasses.replace(req, seed=req.seed if req.seed is not None else random.randint(0, 2**32 - 1))
         engine = self.video_engines[req.engine]
         with self._lock:
-            parts = self._segment_audio(req, report)
+            parts = self._segment_audio(req, report, tracker)
             n, clips, infos = len(parts), [], []
             try:
                 for i, (text, wav, seconds) in enumerate(parts, 1):
                     def seg_report(f, t, i=i):
+                        tracker.update(i, state="Video", frac=f, detail=t)
                         report(0.08 + 0.87 * ((i - 1) + f) / n, f"Absatz {i}/{n}: {t}")
 
-                    final, _, info = self._make_video(dataclasses.replace(req, text=text), wav, seg_report,
-                                                      keep_models=i < n)
+                    tracker.update(i, state="Video", frac=0.0, detail="startet")
+                    try:
+                        final, _, info = self._make_video(dataclasses.replace(req, text=text), wav, seg_report,
+                                                          keep_models=i < n)
+                    except Exception as e:
+                        tracker.update(i, state="Abgebrochen" if "abgebrochen" in str(e).lower() else "Fehler",
+                                       detail=str(e)[:80])
+                        raise
+                    tracker.update(i, state="fertig", frac=1.0, detail=f"{seconds:.1f} s")
                     clips.append(final)
                     infos.append({"text": text, "seconds": round(seconds, 2)})
             finally:
@@ -225,5 +276,5 @@ class Pipeline:
         with self._lock:
             self.check_target(req)  # vor der Berechnung: Clip-ID und Zieldatei prüfen
             report(0.0, "Erzeuge Audio")
-            audio = self.prepare_audio(req)
+            audio = self.prepare_audio(req, lambda m: report(0.02, m))
             return self.render(req, audio.path, lambda f, t: report(0.05 + 0.95 * f, t))

@@ -96,3 +96,42 @@ def test_preview_segments(news):
 def test_ui_builds_with_profiles(news):
     p, _, _, _ = news
     assert build_ui(p) is not None
+
+
+def test_tracker_follows_each_paragraph(news):
+    from app.jobs import SegmentProgress
+    p, eng, img, _ = news
+    snapshots = []
+    tracker = SegmentProgress()
+    orig = eng.generate
+
+    def spy(*a, **kw):  # Zustand zu Beginn jedes Videos merken
+        snapshots.append([(it["state"], round(it["frac"], 1)) for it in tracker.items])
+        return orig(*a, **kw)
+
+    eng.generate = spy
+    p.run_segments(req(img), None, tracker)
+    assert snapshots[0] == [("Video", 0.0), ("Sprache fertig", 0.0), ("Sprache fertig", 0.0)]
+    assert snapshots[2] == [("fertig", 1.0), ("fertig", 1.0), ("Video", 0.0)]
+    assert [it["state"] for it in tracker.items] == ["fertig"] * 3 and tracker.overall == 1.0
+    assert tracker.items[1]["detail"] == "4.4 s"
+
+
+def test_tracker_marks_failed_paragraph(news):
+    from app.jobs import SegmentProgress
+    p, eng, img, _ = news
+    eng.fail_on = {2}
+    tracker = SegmentProgress()
+    with pytest.raises(RuntimeError):
+        p.run_segments(req(img), None, tracker)
+    assert [it["state"] for it in tracker.items] == ["fertig", "Fehler", "Sprache fertig"]
+
+
+def test_segment_html_renders_bars():
+    from app.jobs import SegmentProgress
+    from app.ui import segment_html
+    t = SegmentProgress()
+    t.start(["Erster <Absatz>", "Zweiter"])
+    t.update(1, state="Video", frac=0.45, detail="Schritt 2/4")
+    out = segment_html(t)
+    assert "Absatz 1</b> · Video · Schritt 2/4" in out and "width:45%" in out and "&lt;Absatz&gt;" in out
