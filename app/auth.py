@@ -43,13 +43,30 @@ def verifier(path: Path = DEFAULT_PATH):
         return None
 
     def check(u: str, p: str) -> bool:
-        return hmac.compare_digest(u or "", user) & hmac.compare_digest(_hash(p or "", salt, iterations), expected)
+        # Benutzername ohne Rücksicht auf Groß-/Kleinschreibung und Leerzeichen am Rand: Handys schreiben das erste
+        # Zeichen oft automatisch groß oder hängen ein Leerzeichen an. Das Passwort muss exakt stimmen.
+        same_user = hmac.compare_digest((u or "").strip().casefold(), user.strip().casefold())
+        return same_user & hmac.compare_digest(_hash(p or "", salt, iterations), expected)
 
     return check
 
 
+def check_interactive(path: Path = DEFAULT_PATH) -> int:
+    """Prüft Benutzername/Passwort direkt am Rechner (ohne Browser)."""
+    check = verifier(path)
+    if check is None:
+        print("Kein Login eingerichtet:", path)
+        return 1
+    ok = check(input("Benutzername: "), getpass.getpass("Passwort: "))
+    print("Anmeldedaten stimmen." if ok else "Anmeldedaten stimmen NICHT.")
+    return 0 if ok else 1
+
+
 def main() -> int:
-    a = argparse.ArgumentParser(description="Login für den Fernbetrieb setzen").parse_args()  # noqa: F841
+    a = argparse.ArgumentParser(description="Login für den Fernbetrieb setzen oder prüfen")
+    a.add_argument("--check", action="store_true", help="Anmeldedaten prüfen statt neu setzen")
+    if a.parse_args().check:
+        return check_interactive()
     user = input("Benutzername: ").strip()
     pw1 = getpass.getpass("Passwort: ")
     pw2 = getpass.getpass("Passwort wiederholen: ")

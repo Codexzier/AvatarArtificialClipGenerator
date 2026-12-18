@@ -17,6 +17,8 @@ def test_password_roundtrip_and_file_mode(tmp_path):
     assert oct(path.stat().st_mode & 0o777) == "0o600"
     check = auth.verifier(path)
     assert check("chef", "geheim123") and not check("chef", "falsch") and not check("andere", "geheim123")
+    assert check("Chef ", "geheim123")  # Handy: Großbuchstabe am Anfang, Leerzeichen am Ende
+    assert not check("chef", "Geheim123") and not check("chef", "geheim123 ")  # Passwort bleibt exakt
     with pytest.raises(ValueError):
         auth.set_password("", "x", path)
 
