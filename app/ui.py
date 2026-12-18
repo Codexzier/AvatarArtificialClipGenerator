@@ -17,6 +17,7 @@ from app.engines.wan_fun_control import CONTROL_MODES
 from app.jobs import JobRequest, Pipeline, SegmentProgress, suggest_resolution
 from app.v2v import V2VPipeline, V2VRequest
 from app.pipeline import AudioTooLongError
+from app.settings_store import SettingsStore, pick as pick_setting
 from app.storage import safe_name
 from app.profiles import INDIVIDUAL, clip_id, get_profile, is_export, is_segments, profile_choices, split_paragraphs
 from app.sysinfo import memory_hint
@@ -163,9 +164,16 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
     fps_choices = [(f"{f} fps" + (" (nativ)" if f == v["fps"] else " (interpoliert)"), f) for f in v["output_fps_options"]]
     runner = BatchRunner(pipeline)
 
+    store = SettingsStore(resolve_path(cfg["paths"]["work_dir"]) / "last_settings.json")
+    S = store.load()  # zuletzt verwendete Einstellungen
+    voice_ids = [vid for _, vid in voice_choices]
+    default_voice = pick_setting(S, "voice", default_voice, voice_ids)
+    cb_cfg = cfg["tts"].get("chatterbox", {})
+
     with gr.Blocks(title="Sprechendes Bild") as demo:
         with gr.Row():
-            profile = gr.Dropdown(profile_choices(cfg), value=INDIVIDUAL, label="Profil", scale=3)
+            profile = gr.Dropdown(profile_choices(cfg), value=pick_setting(S, "profile", INDIVIDUAL, [k for _, k in profile_choices(cfg)]),
+                                  label="Profil", scale=3)
             clip = gr.Textbox(label="Clip-ID (Dateiname)", placeholder="clip_capsules_start", visible=False, scale=3)
         profile_info = gr.Markdown(visible=False)
         hint = memory_hint()
@@ -177,18 +185,24 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
         with gr.Tabs() as tabs:
             with gr.Tab("Erstellen", id="erstellen"):
                 with gr.Row():
-                    image = gr.Image(label="Bild", type="filepath", height=96, sources=["upload", "clipboard"],
+                    image = gr.Image(value=S.get("image") if S.get("image") and Path(S["image"]).is_file() else None,
+                                     label="Bild", type="filepath", height=96, sources=["upload", "clipboard"],
                                      scale=1, show_label=False)
                     with gr.Column(scale=2):
-                        text = gr.Textbox(show_label=False, lines=3, max_lines=3, placeholder="Text, den die Figur sagt …")
+                        text = gr.Textbox(value=pick_setting(S, "text", ""), show_label=False, lines=3, max_lines=3,
+                                          placeholder="Text, den die Figur sagt …")
                         counter = gr.Markdown(char_info("", cfg))
                 with gr.Row():
                     voice = gr.Dropdown(voice_choices, value=default_voice, label="Stimme", scale=3)
-                    effect = gr.Dropdown(effects, value=cfg["tts"]["effect"], label="Effekt", scale=2)
+                    effect = gr.Dropdown(effects, value=pick_setting(S, "effect", cfg["tts"]["effect"], [k for _, k in effects]),
+                                         label="Effekt", scale=2)
                 with gr.Row():
-                    resolution = gr.Dropdown(resolutions, value="480p quer", label="Auflösung", scale=1)
-                    quality = gr.Dropdown(qualities, value="fast", label="Qualität", scale=1)
-                    fps = gr.Dropdown(fps_choices, value=v["fps"], label="Bildrate", scale=1)
+                    resolution = gr.Dropdown(resolutions, value=pick_setting(S, "resolution", "480p quer", resolutions),
+                                             label="Auflösung", scale=1)
+                    quality = gr.Dropdown(qualities, value=pick_setting(S, "quality", "fast", [k for _, k in qualities]),
+                                          label="Qualität", scale=1)
+                    fps = gr.Dropdown(fps_choices, value=pick_setting(S, "fps", v["fps"], [f for _, f in fps_choices]),
+                                      label="Bildrate", scale=1)
                 with gr.Row():
                     listen = gr.Button("🔊 Probehören", scale=2)
                     go = gr.Button("🎬 Erzeugen", variant="primary", scale=3)
@@ -198,15 +212,18 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                 listen_audio = gr.Audio(show_label=False, interactive=False, autoplay=True, visible=False)
                 with gr.Accordion("Mehr: Tempo, Seed, Bewegung, Engine", open=False):
                     with gr.Row():
-                        speed = gr.Slider(0.6, 1.6, value=cfg["tts"]["speed"], step=0.05, label="Tempo")
-                        pause = gr.Slider(0.0, 1.5, value=cfg["tts"]["sentence_pause"], step=0.05,
+                        speed = gr.Slider(0.6, 1.6, value=pick_setting(S, "speed", cfg["tts"]["speed"], lo=0.6, hi=1.6), step=0.05,
+                                          label="Tempo")
+                        pause = gr.Slider(0.0, 1.5, value=pick_setting(S, "pause", cfg["tts"]["sentence_pause"], lo=0, hi=1.5), step=0.05,
                                           label="Satzpause (s)")
                     cb = cfg["tts"].get("chatterbox", {})
                     is_cb = (default_voice or "").startswith("chatterbox/")
                     with gr.Row(visible=is_cb) as cb_row:
-                        expressiveness = gr.Slider(0.25, 2.0, value=cb.get("expressiveness", 0.5), step=0.05,
+                        expressiveness = gr.Slider(0.25, 2.0, value=pick_setting(S, "expressiveness", cb.get("expressiveness", 0.5),
+                                                                          lo=0.25, hi=2.0), step=0.05,
                                                    label="Ausdruck (Chatterbox)")
-                        cfg_weight = gr.Slider(0.0, 1.0, value=cb.get("cfg_weight", 0.5), step=0.05,
+                        cfg_weight = gr.Slider(0.0, 1.0, value=pick_setting(S, "cfg_weight", cb.get("cfg_weight", 0.5), lo=0, hi=1),
+                                               step=0.05,
                                                label="Stimmführung (Chatterbox)")
                     with gr.Accordion("Neue Stimme aus Referenz-Audio (Chatterbox, 5–15 s)", open=False,
                                       visible=cb_installed):
@@ -217,14 +234,18 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                                 ref_name = gr.Textbox(label="Name der Stimme", placeholder="kommandantin")
                                 ref_save = gr.Button("Stimme speichern")
                     with gr.Row():
-                        seed = gr.Number(value=0, precision=0, label="Seed")
-                        random_seed = gr.Checkbox(value=True, label="Zufälliger Seed")
-                    transition = gr.Dropdown([("Harter Schnitt", "cut"), ("Überblendung", "crossfade")], value="cut",
+                        seed = gr.Number(value=int(pick_setting(S, "seed", 0, lo=0)), precision=0, label="Seed")
+                        random_seed = gr.Checkbox(value=bool(pick_setting(S, "random_seed", True, [True, False])),
+                                                  label="Zufälliger Seed")
+                    transition = gr.Dropdown([("Harter Schnitt", "cut"), ("Überblendung", "crossfade")],
+                                             value=pick_setting(S, "transition", "cut", ["cut", "crossfade"]),
                                              label="Übergang zwischen Absätzen", visible=False)
                     export_dir = gr.Textbox(label="Zielordner der .mpg-Datei (Profil)", visible=False)
                     overwrite = gr.Checkbox(value=False, label="Vorhandene Clips überschreiben", visible=False)
-                    template = gr.Dropdown(list(templates), value=next(iter(templates)), label="Vorlage")
-                    prompt = gr.Textbox(label="Bewegungs-Prompt", lines=2, value=next(iter(templates.values())))
+                    template = gr.Dropdown(list(templates), value=pick_setting(S, "template", next(iter(templates)), list(templates)),
+                                           label="Vorlage")
+                    prompt = gr.Textbox(label="Bewegungs-Prompt", lines=2,
+                                        value=pick_setting(S, "prompt", next(iter(templates.values()))))
                     engine = gr.Dropdown(list(pipeline.video_engines), value=next(iter(pipeline.video_engines)),
                                          label="Video-Engine")
                 res_hint = gr.Markdown()
@@ -329,6 +350,33 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                                                             tab_v2v, tab_list, transition, text, counter,
                                                             seg_panel], **light)
 
+        # --- Zuletzt verwendete Einstellungen ------------------------------------------------------
+        remembered = {"profile": profile, "clip": clip, "image": image, "text": text, "voice": voice, "effect": effect,
+                      "speed": speed, "pause": pause, "expressiveness": expressiveness, "cfg_weight": cfg_weight,
+                      "resolution": resolution, "quality": quality, "fps": fps, "seed": seed,
+                      "random_seed": random_seed, "transition": transition, "export_dir": export_dir,
+                      "template": template, "prompt": prompt}
+
+        def remember(*values):
+            data = dict(zip(remembered, values))
+            data["image"] = store.keep_image(data["image"])
+            store.save(data)
+
+        def on_restore(key, t, sp):
+            """Beim Start: Profil samt Folgen (Tabs, Sperren) anwenden, dann gespeicherte Clip-ID/Zielordner einsetzen."""
+            out = list(on_profile(key, t, sp))
+            prof = get_profile(cfg, key)
+            if prof and S.get("clip"):
+                out[2] = {**out[2], "value": S["clip"]}
+            if is_export(prof) and S.get("export_dir"):
+                out[4] = {**out[4], "value": S["export_dir"]}
+            if is_export(prof):  # das Profil legt Auflösung und Bildrate fest
+                out[0], out[1] = {**out[0]}, {**out[1]}
+            return tuple(out)
+
+        demo.load(on_restore, [profile, text, speed], [resolution, fps, clip, profile_info, export_dir, overwrite,
+                tab_v2v, tab_list, transition, text, counter, seg_panel], **light)
+
         voice.change(lambda vid: gr.update(visible=(vid or "").startswith("chatterbox/")), voice, cb_row, **light)
 
         def do_save_voice(path, name):
@@ -369,6 +417,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
             yield (gr.update(value=str(result.path), visible=True),
                    f"Probe: **{result.duration:.1f} s** (maximal {cfg['limits']['max_audio_seconds']} s)")
 
+        listen.click(remember, list(remembered.values()), None, **light)
         listen.click(do_listen, [text, voice, speed, pause, effect, expressiveness, cfg_weight, profile, quality],
                      [listen_audio, status])
 
@@ -421,6 +470,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
             yield (str(run_dir / info["filename"]), msg, msg, gr.Tabs(selected="ergebnis"),
                    segment_html(tracker) if news else "")
 
+        go.click(remember, list(remembered.values()), None, **light)
         go.click(do_generate, [image, text, voice, speed, pause, effect, prompt, resolution, quality, seed,
                                random_seed, engine, fps, profile, clip, export_dir, overwrite, expressiveness,
                                cfg_weight, transition],
@@ -482,6 +532,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
             ok = sum(it.status == "fertig" for it in items)
             yield [it.row() for it in items], f"{runner.message}: {ok} von {len(items)} fertig (Ordner `outputs/`)"
 
+        start_list.click(remember, list(remembered.values()), None, **light)
         start_list.click(do_batch, [jobs, image, voice, speed, pause, effect, prompt, resolution, quality, seed,
                                     random_seed, engine, fps, profile, export_dir, overwrite, expressiveness,
                                     cfg_weight], [jobs, list_status], concurrency_limit=1,
