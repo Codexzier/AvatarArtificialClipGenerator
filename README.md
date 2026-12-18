@@ -86,6 +86,10 @@ scripts/start.sh        # startet ComfyUI (falls nicht schon aktiv) und die App 
   Die Tabs „Video→Video“ und „Liste“ sind in diesem Profil ausgeblendet. Ergebnis: `<Dateiname>.mp4` plus die Einzelteile
   `teil_01.mp4 …` im Ergebnisordner. Einstellungen in `config.yaml` unter `profiles.nachrichtensprecher`.
   Grenze: Jeder Teil beginnt wieder beim Ausgangsbild; an den Schnitten kann die Kopfhaltung springen.
+- **Vorlauf und Sprechpausen:** Vor dem Sprechen bleibt die Figur standardmäßig 1 s stumm im Bild (Regler „Vorlauf“ im
+  Klappmenü „Mehr“, 0–3 s; `tts.lead_in` in `config.yaml`; im Nachrichtensprecher nur vor dem ersten Absatz). Pausen im
+  Text: `[pause 1s]`, `[pause 0,5s]` oder `[pause 500ms]` (höchstens 5 s je Pause, für Piper und Chatterbox). Vorlauf und
+  Pausen zählen zur 10-s-Grenze; der Zeichenzähler rechnet sie mit ein.
 - **Letzte Einstellungen:** Bei „Probehören“, „Erzeugen“ und „Liste starten“ merkt sich die App die verwendeten
   Einstellungen (Profil, Bild, Text, Stimme, Regler, Auflösung, Qualität, Bildrate, Seed, Übergang, Dateiname/Clip-ID,
   Zielordner, Bewegung) in `.work/last_settings.json` und setzt sie beim nächsten Start wieder ein. Nicht mehr vorhandene

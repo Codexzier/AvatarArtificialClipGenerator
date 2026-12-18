@@ -39,6 +39,7 @@ class JobRequest:
     overwrite: bool = False         # Profil: vorhandene Datei im Zielordner überschreiben
     expressiveness: float = 0.5     # Chatterbox: Ausdruck
     cfg_weight: float = 0.5         # Chatterbox: Stimmführung
+    lead_in: float = 0.0            # Sekunden Stille vor dem Sprechen (Oberfläche: aus config tts.lead_in)
 
 
 @dataclass
@@ -93,7 +94,7 @@ class Pipeline:
 
     def preview_audio(self, text: str, voice_id: str, speed: float, pause: float, effect: str,
                       profile: str = "individuell", expressiveness: float = 0.5,
-                      cfg_weight: float = 0.5, status=None) -> AudioResult:
+                      cfg_weight: float = 0.5, status=None, lead_in: float = 0.0) -> AudioResult:
         v = self._voice(voice_id)
         limit = self.cfg["limits"]["max_audio_seconds"]
         prof = get_profile(self.cfg, profile)
@@ -103,7 +104,7 @@ class Pipeline:
         engine.status = status  # z. B. "Lade Chatterbox-Modell …" in der Oberfläche anzeigen
         try:
             return make_audio(text, engine, v, TTSSettings(speed, pause, expressiveness, cfg_weight), effect,
-                              self.work, limit)
+                              self.work, limit, lead_in)
         finally:
             engine.status = None
 
@@ -126,7 +127,7 @@ class Pipeline:
     def prepare_audio(self, req: JobRequest, status=None) -> AudioResult:
         """Sprache erzeugen (CPU); in der Vorschau-Stufe auf die Testlänge gekürzt."""
         audio = self.preview_audio(req.text, req.voice_id, req.speed, req.pause, req.effect, req.profile,
-                                   req.expressiveness, req.cfg_weight, status)
+                                   req.expressiveness, req.cfg_weight, status, req.lead_in)
         limit = self.cfg["video"]["quality"][req.quality].get("max_seconds")
         if limit and audio.duration > limit:
             return AudioResult(trim_audio(audio.path, audio.path.with_name(audio.path.stem + "_trim.wav"), limit), limit)
@@ -195,7 +196,9 @@ class Pipeline:
                 report(frac, f"Absatz {i}: {message}")
 
             try:
-                audio = self.prepare_audio(dataclasses.replace(req, text=text), status)
+                # Vorlauf nur vor dem ersten Absatz; zwischen den Absätzen sorgt die Absatzpause für Luft
+                audio = self.prepare_audio(dataclasses.replace(req, text=text, lead_in=req.lead_in if i == 1 else 0.0),
+                                           status)
             except AudioTooLongError as e:
                 tracker.update(i, state="Fehler", detail="zu lang")
                 raise AudioTooLongError(f"Absatz {i}: {e} Bitte den Absatz teilen (Leerzeile einfügen).") from e

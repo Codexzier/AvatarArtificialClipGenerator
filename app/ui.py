@@ -19,6 +19,7 @@ from app.v2v import V2VPipeline, V2VRequest
 from app.pipeline import AudioTooLongError
 from app.settings_store import SettingsStore, pick as pick_setting
 from app.storage import safe_name
+from app.text_markup import strip_pauses
 from app.profiles import INDIVIDUAL, clip_id, get_profile, is_export, is_segments, profile_choices, split_paragraphs
 from app.sysinfo import memory_hint
 
@@ -27,10 +28,15 @@ HINT_720 = ("**720p:** deutlich längere Laufzeit und mehr Speicherbedarf. Auf 1
             "eines Speicherfehlers; im Zweifel 480p wählen.")
 
 
-def char_info(text: str, cfg: dict) -> str:
+def char_info(text: str, cfg: dict, lead_in: float = 0.0) -> str:
+    """Zeichenzähler; Pausenmarkierungen zählen als Zeit statt als Zeichen, der Vorlauf zählt mit."""
     cps, limit = cfg["limits"]["chars_per_second"], cfg["limits"]["max_audio_seconds"]
-    n = len(text or "")
-    return f"{n} Zeichen ≈ {n / cps:.1f} s · Richtwert {int(cps * limit)} Zeichen für {limit} s (genau: Probehören)"
+    clean, pauses = strip_pauses(text)
+    n, extra = len(clean), pauses + (lead_in or 0)
+    info = f"{n} Zeichen ≈ {n / cps + extra:.1f} s"
+    if extra:
+        info += f" (inkl. {extra:.1f} s Vorlauf/Pausen)"
+    return info + f" · Richtwert {int(cps * limit)} Zeichen für {limit} s (genau: Probehören)"
 
 
 THEME = gr.themes.Soft(spacing_size="sm", radius_size="sm", text_size="sm").set(
@@ -53,19 +59,20 @@ footer {display: none !important;}
 """
 
 
-def paragraph_info(text: str, cfg: dict, prof: dict, speed: float = 1.0) -> str:
+def paragraph_info(text: str, cfg: dict, prof: dict, speed: float = 1.0, lead_in: float = 0.0) -> str:
     """Nachrichtensprecher: geschätzte Länge je Absatz und Restzeit bis zur Grenze."""
     cps = cfg["limits"]["chars_per_second"] * max(speed or 1.0, 0.1)
     limit = prof.get("max_segment_seconds", cfg["limits"]["max_audio_seconds"])
     paras = split_paragraphs(text)
     if not paras:
         return f"Absätze durch eine Leerzeile trennen · je Absatz max. {limit} s (ca. {int(cps * limit)} Zeichen)"
-    rows = []
+    rows, total = [], 0.0
     for i, para in enumerate(paras, 1):
-        est = len(para) / cps
+        clean, pauses = strip_pauses(para)
+        est = len(clean) / cps + pauses + ((lead_in or 0) if i == 1 else 0)  # Vorlauf nur vor Absatz 1
+        total += est
         state = "⚠️ zu lang, bitte teilen" if est > limit else f"noch ca. {limit - est:.1f} s frei"
         rows.append(f"Absatz {i}: ≈ {est:.1f} s · {state}")
-    total = sum(len(x) for x in paras) / cps
     return "  \n".join(rows) + f"  \n**Gesamt ≈ {total:.0f} s in {len(paras)} Teilen** (genau: Probehören)"
 
 
@@ -129,23 +136,37 @@ def counter_js(cfg: dict) -> str:
     conf = {"cps": cfg["limits"]["chars_per_second"], "limit": cfg["limits"]["max_audio_seconds"],
             "profiles": {k: {"mode": p.get("mode"), "max": p.get("max_segment_seconds")}
                          for k, p in cfg.get("profiles", {}).items()}}
-    return r"""(t, prof, sp) => {
+    return r"""(t, prof, sp, lead) => {
   const C = %s;
-  t = t || ""; sp = sp || 1;
+  t = t || ""; sp = sp || 1; lead = lead || 0;
+  const RE = /\[\s*pause\s*(\d+(?:[.,]\d+)?)\s*(ms|s|sek)?\s*\]/gi;
+  const strip = x => {
+    let pauses = 0;
+    const clean = x.replace(RE, (m, num, unit) => {
+      let v = parseFloat(num.replace(",", ".")); if ((unit || "s").toLowerCase() === "ms") v /= 1000;
+      pauses += Math.min(v, 5); return "";
+    });
+    return [clean, pauses];
+  };
   const p = C.profiles[prof];
   if (!p || p.mode !== "segments") {
-    const n = t.length;
-    return `${n} Zeichen ≈ ${(n / C.cps).toFixed(1)} s · Richtwert ${Math.floor(C.cps * C.limit)} Zeichen für ${C.limit} s (genau: Probehören)`;
+    const [clean, pauses] = strip(t);
+    const n = clean.length, extra = pauses + lead;
+    let info = `${n} Zeichen ≈ ${(n / C.cps + extra).toFixed(1)} s`;
+    if (extra) info += ` (inkl. ${extra.toFixed(1)} s Vorlauf/Pausen)`;
+    return info + ` · Richtwert ${Math.floor(C.cps * C.limit)} Zeichen für ${C.limit} s (genau: Probehören)`;
   }
   const cps = C.cps * Math.max(sp, 0.1), limit = p.max || C.limit;
   const paras = t.trim() ? t.trim().split(/\n\s*\n/).map(b => b.split("\n").map(l => l.trim()).filter(l => l).join(" ")).filter(b => b) : [];
   if (!paras.length) return `Absätze durch eine Leerzeile trennen · je Absatz max. ${limit} s (ca. ${Math.floor(cps * limit)} Zeichen)`;
+  let total = 0;
   const rows = paras.map((x, i) => {
-    const est = x.length / cps;
+    const [clean, pauses] = strip(x);
+    const est = clean.length / cps + pauses + (i === 0 ? lead : 0);
+    total += est;
     const state = est > limit ? "⚠️ zu lang, bitte teilen" : `noch ca. ${(limit - est).toFixed(1)} s frei`;
     return `Absatz ${i + 1}: ≈ ${est.toFixed(1)} s · ${state}`;
   });
-  const total = paras.reduce((a, x) => a + x.length, 0) / cps;
   return rows.join("  \n") + `  \n**Gesamt ≈ ${total.toFixed(0)} s in ${paras.length} Teilen** (genau: Probehören)`;
 }""" % json.dumps(conf)
 
@@ -216,6 +237,9 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                                           label="Tempo")
                         pause = gr.Slider(0.0, 1.5, value=pick_setting(S, "pause", cfg["tts"]["sentence_pause"], lo=0, hi=1.5), step=0.05,
                                           label="Satzpause (s)")
+                    lead_in = gr.Slider(0.0, 3.0, value=pick_setting(S, "lead_in", cfg["tts"].get("lead_in", 1.0), lo=0, hi=3),
+                                        step=0.1, label="Vorlauf vor dem Sprechen (s)")
+                    gr.Markdown("Pause im Text: `[pause 1s]`, `[pause 0,5s]` oder `[pause 500ms]` (max. 5 s)")
                     cb = cfg["tts"].get("chatterbox", {})
                     is_cb = (default_voice or "").startswith("chatterbox/")
                     with gr.Row(visible=is_cb) as cb_row:
@@ -310,20 +334,20 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                     h_json = gr.Code(language="json", show_label=False)
 
         # --- Ereignisse ------------------------------------------------------------------------
-        def text_info(t, prof_key, sp):
+        def text_info(t, prof_key, sp, lead=0.0):
             prof = get_profile(cfg, prof_key)
-            return paragraph_info(t, cfg, prof, sp) if is_segments(prof) else char_info(t, cfg)
+            return paragraph_info(t, cfg, prof, sp, lead) if is_segments(prof) else char_info(t, cfg, lead)
 
         # Leichte Ereignisse: Zähler läuft im Browser, der Rest ohne Warteschlange und nur mit dem letzten Stand
         light = dict(queue=False, trigger_mode="always_last", show_progress="hidden")
-        text.change(None, [text, profile, speed], counter, js=counter_js(cfg), **light)
-        speed.change(None, [text, profile, speed], counter, js=counter_js(cfg), **light)
+        for source in (text, speed, lead_in):
+            source.change(None, [text, profile, speed, lead_in], counter, js=counter_js(cfg), **light)
         template.change(lambda t: templates[t], template, prompt, **light)
         resolution.change(lambda r: HINT_720 if r.startswith("720") else "", resolution, res_hint, **light)
         image.change(lambda p, prof: gr.update(value=suggest_resolution(Path(p), v["resolutions"]))
                      if p and prof == INDIVIDUAL else gr.update(), [image, profile], resolution, **light)
 
-        def on_profile(key, t, sp):
+        def on_profile(key, t, sp, lead=0.0):
             prof = get_profile(cfg, key)
             news = is_segments(prof)
             hide = gr.update(visible=False)
@@ -331,7 +355,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
             common = (gr.update(interactive=not news), gr.update(interactive=not news),
                       gr.update(visible=news), gr.update(lines=8 if news else 3, max_lines=14 if news else 3,
                       placeholder="Absätze durch eine Leerzeile trennen …" if news else "Text, den die Figur sagt …"),
-                      text_info(t, key, sp), gr.update(visible=news, value=""))
+                      text_info(t, key, sp, lead), gr.update(visible=news, value=""))
             if news:
                 info = (f"**{prof['label']}:** je Absatz ein Video (max. {prof['max_segment_seconds']} s), "
                         "am Ende zusammengeschnitten")
@@ -346,7 +370,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                     gr.update(visible=True, label="Clip-ID (Dateiname)", value=""), gr.update(value=info, visible=True),
                     gr.update(value=prof["export_dir"], visible=True), gr.update(visible=True), *common)
 
-        profile.change(on_profile, [profile, text, speed], [resolution, fps, clip, profile_info, export_dir, overwrite,
+        profile.change(on_profile, [profile, text, speed, lead_in], [resolution, fps, clip, profile_info, export_dir, overwrite,
                                                             tab_v2v, tab_list, transition, text, counter,
                                                             seg_panel], **light)
 
@@ -355,16 +379,16 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                       "speed": speed, "pause": pause, "expressiveness": expressiveness, "cfg_weight": cfg_weight,
                       "resolution": resolution, "quality": quality, "fps": fps, "seed": seed,
                       "random_seed": random_seed, "transition": transition, "export_dir": export_dir,
-                      "template": template, "prompt": prompt}
+                      "template": template, "prompt": prompt, "lead_in": lead_in}
 
         def remember(*values):
             data = dict(zip(remembered, values))
             data["image"] = store.keep_image(data["image"])
             store.save(data)
 
-        def on_restore(key, t, sp):
+        def on_restore(key, t, sp, lead=0.0):
             """Beim Start: Profil samt Folgen (Tabs, Sperren) anwenden, dann gespeicherte Clip-ID/Zielordner einsetzen."""
-            out = list(on_profile(key, t, sp))
+            out = list(on_profile(key, t, sp, lead))
             prof = get_profile(cfg, key)
             if prof and S.get("clip"):
                 out[2] = {**out[2], "value": S["clip"]}
@@ -374,7 +398,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                 out[0], out[1] = {**out[0]}, {**out[1]}
             return tuple(out)
 
-        demo.load(on_restore, [profile, text, speed], [resolution, fps, clip, profile_info, export_dir, overwrite,
+        demo.load(on_restore, [profile, text, speed, lead_in], [resolution, fps, clip, profile_info, export_dir, overwrite,
                 tab_v2v, tab_list, transition, text, counter, seg_panel], **light)
 
         voice.change(lambda vid: gr.update(visible=(vid or "").startswith("chatterbox/")), voice, cb_row, **light)
@@ -391,7 +415,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
 
         ref_save.click(do_save_voice, [ref_audio, ref_name], [voice, status])
 
-        def do_listen(t, vid, sp, pa, ef, ex, cw, prof_key, ql):
+        def do_listen(t, vid, sp, pa, ef, ex, cw, prof_key, ql, lead):
             if not (t or "").strip():
                 raise gr.Error("Bitte zuerst einen Text eingeben.")
             news = is_segments(get_profile(cfg, prof_key))
@@ -400,9 +424,10 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                 say = lambda message: report(None, message)  # noqa: E731
                 if news:
                     req = JobRequest(Path("."), t, vid, sp, pa, ef, "", "", "fast", profile=prof_key,
-                                     expressiveness=ex, cfg_weight=cw)
+                                     expressiveness=ex, cfg_weight=cw, lead_in=lead)
                     return pipeline.preview_segments(req, say)
-                return pipeline.preview_audio(t, vid, sp, pa, ef, expressiveness=ex, cfg_weight=cw, status=say)
+                return pipeline.preview_audio(t, vid, sp, pa, ef, expressiveness=ex, cfg_weight=cw, status=say,
+                                              lead_in=lead)
 
             try:
                 result = yield from follow(run_in_background(task), lambda f, msg: (gr.update(), f"⏳ {msg}"))
@@ -418,11 +443,11 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                    f"Probe: **{result.duration:.1f} s** (maximal {cfg['limits']['max_audio_seconds']} s)")
 
         listen.click(remember, list(remembered.values()), None, **light)
-        listen.click(do_listen, [text, voice, speed, pause, effect, expressiveness, cfg_weight, profile, quality],
+        listen.click(do_listen, [text, voice, speed, pause, effect, expressiveness, cfg_weight, profile, quality, lead_in],
                      [listen_audio, status])
 
         def do_generate(img, t, vid, sp, pa, ef, pr, res, ql, sd, rnd, eng, fps_, prof_key, cid, exp, over, ex, cw,
-                        trans):
+                        trans, lead):
             if not img:
                 raise gr.Error("Bitte ein Bild hochladen.")
             if not (t or "").strip():
@@ -434,7 +459,8 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
             name = clip_id(cid) if export else safe_name(cid, "nachrichten") if news else "video"
             req = JobRequest(Path(img), t, vid, sp, pa, ef, pr, res, ql, None if rnd else int(sd), eng, int(fps_),
                              name=name, profile=prof_key, export_dir=(exp or None) if export else None,
-                             overwrite=bool(over), expressiveness=ex, cfg_weight=cw, transition=trans if news else None)
+                             overwrite=bool(over), expressiveness=ex, cfg_weight=cw, transition=trans if news else None,
+                             lead_in=lead)
             tracker, result = SegmentProgress(), {}
 
             def work():
@@ -473,7 +499,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
         go.click(remember, list(remembered.values()), None, **light)
         go.click(do_generate, [image, text, voice, speed, pause, effect, prompt, resolution, quality, seed,
                                random_seed, engine, fps, profile, clip, export_dir, overwrite, expressiveness,
-                               cfg_weight, transition],
+                               cfg_weight, transition, lead_in],
                  [video, result_info, status, tabs, seg_panel], concurrency_limit=1, concurrency_id="gpu",
                  show_progress_on=[status])
         stop.click(runner.cancel, None, None, queue=False)
@@ -512,7 +538,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
         bulk_add.click(lambda rows, b: (non_empty(rows) + [r + [""] for r in parse_bulk(b)], ""), [jobs, bulk],
                        [jobs, bulk])
 
-        def do_batch(rows, img, vid, sp, pa, ef, pr, res, ql, sd, rnd, eng, fps_, prof_key, exp, over, ex, cw):
+        def do_batch(rows, img, vid, sp, pa, ef, pr, res, ql, sd, rnd, eng, fps_, prof_key, exp, over, ex, cw, lead):
             if not img:
                 raise gr.Error("Bitte ein Bild hochladen (Tab „Erstellen“).")
             prof = get_profile(cfg, prof_key)
@@ -521,7 +547,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                 raise gr.Error("Die Liste enthält keinen Text.")
             template = JobRequest(Path(img), "", vid, sp, pa, ef, pr, res, ql, int(sd), eng, int(fps_), profile=prof_key,
                                   export_dir=(exp or None) if prof else None, overwrite=bool(over),
-                                  expressiveness=ex, cfg_weight=cw)
+                                  expressiveness=ex, cfg_weight=cw, lead_in=lead)
             try:
                 runner.start(items, template, bool(rnd))
             except RuntimeError as e:
@@ -535,7 +561,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
         start_list.click(remember, list(remembered.values()), None, **light)
         start_list.click(do_batch, [jobs, image, voice, speed, pause, effect, prompt, resolution, quality, seed,
                                     random_seed, engine, fps, profile, export_dir, overwrite, expressiveness,
-                                    cfg_weight], [jobs, list_status], concurrency_limit=1,
+                                    cfg_weight, lead_in], [jobs, list_status], concurrency_limit=1,
                          concurrency_id="gpu")
 
         def load_history():

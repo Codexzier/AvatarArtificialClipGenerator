@@ -17,6 +17,7 @@ tts:
   default_engine: piper
   speed: 1.0                  # 1.0 normal, >1 schneller
   sentence_pause: 0.3         # Sekunden zwischen Sätzen
+  lead_in: 1.0                # Sekunden Stille, bevor die Figur zu sprechen beginnt
   effect: none                # none | robot | radio | reverb
   chatterbox:                 # Chatterbox Multilingual (GPU, eigene Umgebung, scripts/install_chatterbox.sh)
     python: .venv-chatterbox/bin/python

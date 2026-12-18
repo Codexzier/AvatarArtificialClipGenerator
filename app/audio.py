@@ -62,3 +62,20 @@ def trim_audio(src: Path, dst: Path, seconds: float) -> Path:
     _ffmpeg(["-i", str(src), "-t", f"{seconds:.3f}", "-af", f"afade=t=out:st={seconds - fade:.3f}:d={fade:.3f}",
              "-c:a", "pcm_s16le", str(dst)])
     return dst
+
+
+def read_wav(path: Path) -> tuple[np.ndarray, int]:
+    """Liest eine 16-Bit-WAV als mono int16."""
+    with wave.open(str(path), "rb") as w:
+        rate, channels = w.getframerate(), w.getnchannels()
+        data = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
+    if channels > 1:
+        data = data.reshape(-1, channels).mean(axis=1).astype(np.int16)
+    return data, rate
+
+
+def prepend_silence(src: Path, dst: Path, seconds: float) -> Path:
+    """Stille vor den Ton setzen (Vorlauf, bevor die Figur zu sprechen beginnt)."""
+    data, rate = read_wav(src)
+    write_wav(dst, np.concatenate([silence(rate, seconds), data]), rate)
+    return dst
