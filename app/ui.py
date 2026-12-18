@@ -122,6 +122,33 @@ def segment_html(tracker) -> str:
     return "".join(rows)
 
 
+def counter_js(cfg: dict) -> str:
+    """Zeichenzähler/Absatzanzeige als JavaScript (wie char_info/paragraph_info), damit Tippen keine Serveranfragen
+    auslöst: jeder Tastendruck lief sonst durch die Warteschlange (bis zu 76 Anfragen gleichzeitig beim Tippen)."""
+    conf = {"cps": cfg["limits"]["chars_per_second"], "limit": cfg["limits"]["max_audio_seconds"],
+            "profiles": {k: {"mode": p.get("mode"), "max": p.get("max_segment_seconds")}
+                         for k, p in cfg.get("profiles", {}).items()}}
+    return r"""(t, prof, sp) => {
+  const C = %s;
+  t = t || ""; sp = sp || 1;
+  const p = C.profiles[prof];
+  if (!p || p.mode !== "segments") {
+    const n = t.length;
+    return `${n} Zeichen ≈ ${(n / C.cps).toFixed(1)} s · Richtwert ${Math.floor(C.cps * C.limit)} Zeichen für ${C.limit} s (genau: Probehören)`;
+  }
+  const cps = C.cps * Math.max(sp, 0.1), limit = p.max || C.limit;
+  const paras = t.trim() ? t.trim().split(/\n\s*\n/).map(b => b.split("\n").map(l => l.trim()).filter(l => l).join(" ")).filter(b => b) : [];
+  if (!paras.length) return `Absätze durch eine Leerzeile trennen · je Absatz max. ${limit} s (ca. ${Math.floor(cps * limit)} Zeichen)`;
+  const rows = paras.map((x, i) => {
+    const est = x.length / cps;
+    const state = est > limit ? "⚠️ zu lang, bitte teilen" : `noch ca. ${(limit - est).toFixed(1)} s frei`;
+    return `Absatz ${i + 1}: ≈ ${est.toFixed(1)} s · ${state}`;
+  });
+  const total = paras.reduce((a, x) => a + x.length, 0) / cps;
+  return rows.join("  \n") + `  \n**Gesamt ≈ ${total.toFixed(0)} s in ${paras.length} Teilen** (genau: Probehören)`;
+}""" % json.dumps(conf)
+
+
 def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
     cfg = pipeline.cfg
     v = cfg["video"]
@@ -266,12 +293,14 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
             prof = get_profile(cfg, prof_key)
             return paragraph_info(t, cfg, prof, sp) if is_segments(prof) else char_info(t, cfg)
 
-        text.change(text_info, [text, profile, speed], counter)
-        speed.change(text_info, [text, profile, speed], counter)
-        template.change(lambda t: templates[t], template, prompt)
-        resolution.change(lambda r: HINT_720 if r.startswith("720") else "", resolution, res_hint)
+        # Leichte Ereignisse: Zähler läuft im Browser, der Rest ohne Warteschlange und nur mit dem letzten Stand
+        light = dict(queue=False, trigger_mode="always_last", show_progress="hidden")
+        text.change(None, [text, profile, speed], counter, js=counter_js(cfg), **light)
+        speed.change(None, [text, profile, speed], counter, js=counter_js(cfg), **light)
+        template.change(lambda t: templates[t], template, prompt, **light)
+        resolution.change(lambda r: HINT_720 if r.startswith("720") else "", resolution, res_hint, **light)
         image.change(lambda p, prof: gr.update(value=suggest_resolution(Path(p), v["resolutions"]))
-                     if p and prof == INDIVIDUAL else gr.update(), [image, profile], resolution)
+                     if p and prof == INDIVIDUAL else gr.update(), [image, profile], resolution, **light)
 
         def on_profile(key, t, sp):
             prof = get_profile(cfg, key)
@@ -298,9 +327,9 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
 
         profile.change(on_profile, [profile, text, speed], [resolution, fps, clip, profile_info, export_dir, overwrite,
                                                             tab_v2v, tab_list, transition, text, counter,
-                                                            seg_panel])
+                                                            seg_panel], **light)
 
-        voice.change(lambda vid: gr.update(visible=(vid or "").startswith("chatterbox/")), voice, cb_row)
+        voice.change(lambda vid: gr.update(visible=(vid or "").startswith("chatterbox/")), voice, cb_row, **light)
 
         def do_save_voice(path, name):
             if not path:

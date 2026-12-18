@@ -8,6 +8,9 @@ import os
 
 os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")  # alles bleibt lokal
 
+# WebKitGTK friert mit NVIDIA-Treibern beim Neuzeichnen ein (bekanntes Problem des DMABUF-Renderers).
+os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+
 import shutil
 import signal
 import socket
