@@ -126,3 +126,11 @@ engines_v2v:
     unet: wan2.2_fun_control_5B_bf16.safetensors
     clip: umt5_xxl_fp8_e4m3fn_scaled.safetensors
     vae: wan2.2_vae.safetensors
+
+# Fernbetrieb (scripts/install_services.sh): App im Heimnetz mit Login, Dienste mit automatischem Neustart
+server:
+  host: 0.0.0.0              # im Heimnetz (und per WireGuard) erreichbar; ohne Login startet der Servermodus nicht
+  watchdog:
+    timeout: 20              # Sekunden, bis eine Prüfung als fehlgeschlagen gilt
+    failures: 3              # so viele Fehlschläge in Folge (je 1 min) bis zum Neustart
+    grace: 180               # Sekunden Schonfrist nach einem Neustart

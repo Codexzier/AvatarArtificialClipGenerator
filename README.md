@@ -135,6 +135,33 @@ Modell: **Wan 2.2 Fun Control 5B** (offizielle ComfyUI-Vorlage `video_wan2_2_5B_
 Modelle: `python scripts/download_models.py --set v2v` (Fun-Control-5B 9,3 GB, Wan-2.2-VAE 1,3 GB; der Text-Encoder
 ist schon von Wan 2.2 S2V da). ComfyUI weist selbst darauf hin, dass das 5B-Modell oft keine sehr guten Ergebnisse liefert.
 
+## Fernbetrieb (Heimnetz und WireGuard)
+
+Die App läuft dauerhaft im Hintergrund und ist im Heimnetz erreichbar, also auch per WireGuard von unterwegs.
+ComfyUI bleibt nur lokal erreichbar (127.0.0.1).
+
+```bash
+scripts/set_password.sh                 # Benutzername + Passwort (nur Prüfsumme in ~/.config/avatargen/login.json)
+scripts/install_services.sh             # Dienste einrichten und starten
+sudo loginctl enable-linger "$USER"     # einmalig: Dienste laufen ohne Anmeldung und nach einem Neustart
+```
+
+Danach: `http://<IP-des-Rechners>:7860` im Browser (Login). Das Desktop-Icon hängt sich an den laufenden Dienst.
+`scripts/start.sh` dann nicht zusätzlich starten (Port belegt).
+
+- **Dienste** (systemd, Benutzerebene): `avatargen-comfyui`, `avatargen-app` starten nach einem Absturz automatisch neu.
+- **Wächter** (`avatargen-watchdog.timer`, jede Minute): Antworten App oder ComfyUI dreimal in Folge nicht (je 20 s
+  Wartezeit), wird der Dienst neu gestartet; danach 3 min Schonfrist. Protokoll: `.work/watchdog.log`.
+  Einstellungen in `config.yaml` unter `server.watchdog`.
+- **Tab „System“:** VRAM-Belegung und Prozesse (auch anderer Anwendungen, nur Anzeige), „VRAM freigeben“ (entlädt die
+  Modelle dieser App: ComfyUI und Chatterbox), „ComfyUI neu starten“ (bricht einen laufenden Job ab).
+- **Notfallzugang ohne Terminal: Cockpit** (`sudo apt install cockpit`, dann `https://<IP>:9090`, Anmeldung mit dem
+  Linux-Konto): Dienste neu starten (unter „Dienste“ → „Benutzer“), Protokolle lesen, Terminal im Browser, Rechner neu starten.
+- Im Terminal: `systemctl --user status avatargen-app`, `systemctl --user restart avatargen-app`,
+  `journalctl --user -u avatargen-app -f`. Entfernen: `.venv/bin/python -m app.services uninstall`.
+- Firewall (nur falls `ufw` aktiv ist): Port 7860 für Heimnetz und WireGuard-Netz freigeben, z. B.
+  `sudo ufw allow from 192.168.0.0/16 to any port 7860 proto tcp`. Port 7860 nicht im Router ins Internet weiterleiten.
+
 ## Desktop-Anwendung (Linux, Pop!_OS)
 
 Statt im Browser läuft die App in einem eigenen Fenster (ca. 620x470) mit Eintrag im Anwendungsmenü.

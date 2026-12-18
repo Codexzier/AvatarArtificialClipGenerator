@@ -17,7 +17,9 @@ from app.engines.wan_fun_control import CONTROL_MODES
 from app.jobs import JobRequest, Pipeline, SegmentProgress, suggest_resolution
 from app.v2v import V2VPipeline, V2VRequest
 from app.pipeline import AudioTooLongError
+from app import services
 from app.settings_store import SettingsStore, pick as pick_setting
+from app.system_info import describe, gpu_status
 from app.storage import safe_name
 from app.text_markup import strip_pauses
 from app.profiles import INDIVIDUAL, clip_id, get_profile, is_export, is_segments, profile_choices, split_paragraphs
@@ -333,6 +335,15 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                 with gr.Accordion("settings.json", open=False):
                     h_json = gr.Code(language="json", show_label=False)
 
+            with gr.Tab("System", id="system") as system_tab:
+                gpu_info = gr.Markdown("Grafikkarte wird abgefragt …")
+                with gr.Row():
+                    sys_refresh = gr.Button("Aktualisieren", scale=1)
+                    sys_free = gr.Button("VRAM freigeben", variant="primary", scale=1)
+                    sys_restart = gr.Button("ComfyUI neu starten", variant="stop", scale=1)
+                sys_status = gr.Markdown("„VRAM freigeben“ entlädt die Modelle dieser App (ComfyUI, Chatterbox). "
+                                         "„ComfyUI neu starten“ bricht einen laufenden Job ab (nur im Dienstbetrieb).")
+
         # --- Ereignisse ------------------------------------------------------------------------
         def text_info(t, prof_key, sp, lead=0.0):
             prof = get_profile(cfg, prof_key)
@@ -578,5 +589,44 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
 
         refresh.click(load_history, None, table)
         history_tab.select(load_history, None, table)
+
+        # --- System: Grafikkarte, VRAM freigeben, ComfyUI neu starten ------------------------------
+        comfy = next((e.client for e in pipeline.video_engines.values() if hasattr(e, "client")), None)
+
+        def own_processes() -> dict[int, str]:
+            own = {}
+            for name, engine in pipeline.tts.items():
+                proc = getattr(engine, "_proc", None)
+                if proc and proc.poll() is None:
+                    own[proc.pid] = f"diese App ({name})"
+            try:
+                main_pid = services.systemctl("show", "-p", "MainPID", "--value", services.COMFY).stdout.strip()
+                if main_pid.isdigit() and int(main_pid):
+                    own[int(main_pid)] = "ComfyUI dieser App"
+            except (FileNotFoundError, OSError):
+                pass
+            return own
+
+        def gpu_text():
+            return describe(gpu_status(), own_processes())
+
+        def do_free():
+            pipeline.release_tts()
+            if comfy:
+                comfy.free()
+            time.sleep(1.5)  # ComfyUI gibt den Speicher kurz verzögert frei
+            return gpu_text(), "Modelle entladen und VRAM freigegeben (ComfyUI und Chatterbox)."
+
+        def do_restart_comfy():
+            if not services.is_active(services.COMFY):
+                return gpu_text(), ("ComfyUI läuft nicht als Dienst. Neustart nur im Dienstbetrieb "
+                                    "(scripts/install_services.sh), sonst die App neu starten.")
+            ok = services.restart(services.COMFY)
+            return gpu_text(), ("ComfyUI wird neu gestartet (ca. 30 s)." if ok else "Neustart fehlgeschlagen, siehe Cockpit.")
+
+        for trigger in (system_tab.select, sys_refresh.click):
+            trigger(gpu_text, None, gpu_info, queue=False, show_progress="hidden")
+        sys_free.click(do_free, None, [gpu_info, sys_status], queue=False)
+        sys_restart.click(do_restart_comfy, None, [gpu_info, sys_status], queue=False)
         table.select(pick, None, [h_video, h_json])
     return demo
