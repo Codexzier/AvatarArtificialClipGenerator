@@ -46,7 +46,7 @@ THEME = gr.themes.Soft(spacing_size="sm", radius_size="sm", text_size="sm").set(
     block_label_padding="1px 6px", block_title_padding="0 0 1px 0", button_medium_padding="3px 10px")
 
 CSS = """
-.gradio-container {max-width: 640px !important; margin: 0 auto !important; font-size: 13px !important;}
+.gradio-container {max-width: 1280px !important; margin: 0 auto !important; font-size: 13px !important;}
 .gradio-container .block {padding: 3px 4px !important; min-width: 0 !important;}
 .gradio-container .form {gap: 3px !important;}
 .gradio-container .row {gap: 6px !important;}
@@ -58,6 +58,7 @@ CSS = """
 .gradio-container .tabitem {padding: 2px 0 !important;}
 footer {display: none !important;}
 .gradio-container button[role="tab"]:disabled {display: none !important;}
+.gradio-container .collapse-mobile {padding-top: 0 !important; padding-bottom: 0 !important;}
 """
 
 
@@ -130,6 +131,17 @@ def segment_html(tracker) -> str:
             f'<div style="height:5px;border-radius:3px;background:rgba(128,128,128,.25)">'
             f'<div style="height:5px;border-radius:3px;width:{frac * 100:.0f}%;background:{color}"></div></div></div>')
     return "".join(rows)
+
+
+COLLAPSE_MOBILE_JS = """() => {
+  if (window.innerWidth >= 760) return;
+  const close = (tries) => {
+    const heads = [...document.querySelectorAll('.collapse-mobile button.label-wrap.open')];
+    heads.forEach(b => b.click());
+    if (!heads.length && tries > 0) setTimeout(() => close(tries - 1), 200);
+  };
+  setTimeout(() => close(15), 150);
+}"""
 
 
 def counter_js(cfg: dict) -> str:
@@ -207,25 +219,70 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
 
         with gr.Tabs() as tabs:
             with gr.Tab("Erstellen", id="erstellen"):
-                with gr.Row():
-                    image = gr.Image(value=S.get("image") if S.get("image") and Path(S["image"]).is_file() else None,
-                                     label="Bild", type="filepath", height=96, sources=["upload", "clipboard"],
-                                     scale=1, show_label=False)
-                    with gr.Column(scale=2):
-                        text = gr.Textbox(value=pick_setting(S, "text", ""), show_label=False, lines=3, max_lines=3,
-                                          placeholder="Text, den die Figur sagt …")
+                # Vorschlag A: links Eingabe, rechts Einstellungen; auf schmalen Bildschirmen (Handy) untereinander
+                with gr.Row(equal_height=False):
+                    with gr.Column(scale=5, min_width=340):
+                        with gr.Row():
+                            image = gr.Image(value=S.get("image") if S.get("image") and Path(S["image"]).is_file() else None,
+                                             label="Bild", type="filepath", height=190, sources=["upload", "clipboard"],
+                                             scale=2, min_width=120, show_label=False)
+                            text = gr.Textbox(value=pick_setting(S, "text", ""), show_label=False, lines=8, max_lines=12,
+                                              placeholder="Text, den die Figur sagt …", scale=3, min_width=180)
                         counter = gr.Markdown(char_info("", cfg))
-                with gr.Row():
-                    voice = gr.Dropdown(voice_choices, value=default_voice, label="Stimme", scale=3)
-                    effect = gr.Dropdown(effects, value=pick_setting(S, "effect", cfg["tts"]["effect"], [k for _, k in effects]),
-                                         label="Effekt", scale=2)
-                with gr.Row():
-                    resolution = gr.Dropdown(resolutions, value=pick_setting(S, "resolution", "480p quer", resolutions),
-                                             label="Auflösung", scale=1)
-                    quality = gr.Dropdown(qualities, value=pick_setting(S, "quality", "fast", [k for _, k in qualities]),
-                                          label="Qualität", scale=1)
-                    fps = gr.Dropdown(fps_choices, value=pick_setting(S, "fps", v["fps"], [f for _, f in fps_choices]),
-                                      label="Bildrate", scale=1)
+                        with gr.Accordion("Bewegung", open=True, elem_classes="collapse-mobile"):
+                            with gr.Row():
+                                template = gr.Dropdown(list(templates),
+                                                       value=pick_setting(S, "template", next(iter(templates)),
+                                                                          list(templates)),
+                                                       label="Bewegungs-Vorlage", scale=5)
+                            prompt = gr.Textbox(label="Bewegungs-Prompt", lines=2, max_lines=3,
+                                                value=pick_setting(S, "prompt", next(iter(templates.values()))))
+                    with gr.Column(scale=6, min_width=340):
+                        with gr.Row():
+                            voice = gr.Dropdown(voice_choices, value=default_voice, label="Stimme", scale=3)
+                            effect = gr.Dropdown(effects, value=pick_setting(S, "effect", cfg["tts"]["effect"],
+                                                                             [k for _, k in effects]),
+                                                 label="Effekt", scale=2)
+                        with gr.Accordion("Feineinstellungen", open=True, elem_classes="collapse-mobile"):
+                            with gr.Row():
+                                speed = gr.Slider(0.6, 1.6, value=pick_setting(S, "speed", cfg["tts"]["speed"], lo=0.6, hi=1.6),
+                                                  step=0.05, label="Tempo")
+                                pause = gr.Slider(0.0, 1.5, value=pick_setting(S, "pause", cfg["tts"]["sentence_pause"], lo=0,
+                                                                               hi=1.5), step=0.05, label="Satzpause (s)")
+                                lead_in = gr.Slider(0.0, 3.0, value=pick_setting(S, "lead_in", cfg["tts"].get("lead_in", 1.0),
+                                                                                 lo=0, hi=3),
+                                                    step=0.1, label="Vorlauf (s)")
+                            cb = cfg["tts"].get("chatterbox", {})
+                            is_cb = (default_voice or "").startswith("chatterbox/")
+                            with gr.Row(visible=is_cb) as cb_row:
+                                expressiveness = gr.Slider(0.25, 2.0, value=pick_setting(S, "expressiveness",
+                                                                                         cb.get("expressiveness", 0.5),
+                                                                                         lo=0.25, hi=2.0), step=0.05,
+                                                           label="Ausdruck (Chatterbox)")
+                                cfg_weight = gr.Slider(0.0, 1.0, value=pick_setting(S, "cfg_weight", cb.get("cfg_weight", 0.5),
+                                                                                    lo=0, hi=1),
+                                                       step=0.05, label="Stimmführung (Chatterbox)")
+                            with gr.Row():
+                                seed = gr.Number(value=int(pick_setting(S, "seed", 0, lo=0)), precision=0, label="Seed",
+                                                 scale=2, min_width=90)
+                                random_seed = gr.Checkbox(value=bool(pick_setting(S, "random_seed", True, [True, False])),
+                                                          label="Zufälliger Seed", scale=2, min_width=110)
+                                transition = gr.Dropdown([("Harter Schnitt", "cut"), ("Überblendung", "crossfade")],
+                                                         value=pick_setting(S, "transition", "cut", ["cut", "crossfade"]),
+                                                         label="Übergang zwischen Absätzen", visible=False, scale=3)
+                        with gr.Row():
+                            resolution = gr.Dropdown(resolutions, value=pick_setting(S, "resolution", "480p quer", resolutions),
+                                                     label="Auflösung", scale=1)
+                            quality = gr.Dropdown(qualities, value=pick_setting(S, "quality", "fast",
+                                                                                [k for _, k in qualities]),
+                                                  label="Qualität", scale=1)
+                            fps = gr.Dropdown(fps_choices, value=pick_setting(S, "fps", v["fps"], [f for _, f in fps_choices]),
+                                              label="Bildrate", scale=1)
+                        with gr.Row():
+                            export_dir = gr.Textbox(label="Zielordner der .mpg-Datei (Profil)", visible=False, scale=3)
+                            overwrite = gr.Checkbox(value=False, label="Vorhandene Clips überschreiben", visible=False,
+                                                    scale=2)
+                        res_hint = gr.Markdown()
                 with gr.Row():
                     listen = gr.Button("🔊 Probehören", scale=2)
                     go = gr.Button("🎬 Erzeugen", variant="primary", scale=3)
@@ -233,24 +290,9 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                 status = gr.Markdown()
                 seg_panel = gr.HTML(visible=False)
                 listen_audio = gr.Audio(show_label=False, interactive=False, autoplay=True, visible=False)
-                with gr.Accordion("Mehr: Tempo, Seed, Bewegung, Engine", open=False):
-                    with gr.Row():
-                        speed = gr.Slider(0.6, 1.6, value=pick_setting(S, "speed", cfg["tts"]["speed"], lo=0.6, hi=1.6), step=0.05,
-                                          label="Tempo")
-                        pause = gr.Slider(0.0, 1.5, value=pick_setting(S, "pause", cfg["tts"]["sentence_pause"], lo=0, hi=1.5), step=0.05,
-                                          label="Satzpause (s)")
-                    lead_in = gr.Slider(0.0, 3.0, value=pick_setting(S, "lead_in", cfg["tts"].get("lead_in", 1.0), lo=0, hi=3),
-                                        step=0.1, label="Vorlauf vor dem Sprechen (s)")
-                    gr.Markdown("Pause im Text: `[pause 1s]`, `[pause 0,5s]` oder `[pause 500ms]` (max. 5 s)")
-                    cb = cfg["tts"].get("chatterbox", {})
-                    is_cb = (default_voice or "").startswith("chatterbox/")
-                    with gr.Row(visible=is_cb) as cb_row:
-                        expressiveness = gr.Slider(0.25, 2.0, value=pick_setting(S, "expressiveness", cb.get("expressiveness", 0.5),
-                                                                          lo=0.25, hi=2.0), step=0.05,
-                                                   label="Ausdruck (Chatterbox)")
-                        cfg_weight = gr.Slider(0.0, 1.0, value=pick_setting(S, "cfg_weight", cb.get("cfg_weight", 0.5), lo=0, hi=1),
-                                               step=0.05,
-                                               label="Stimmführung (Chatterbox)")
+                with gr.Accordion("Weitere Optionen: Pausen, eigene Stimme, Engine", open=False):
+                    gr.Markdown("Pause im Text: `[pause 1s]`, `[pause 0,5s]` oder `[pause 500ms]` (max. 5 s). "
+                                "Vorlauf: Stille, bevor die Figur zu sprechen beginnt.")
                     with gr.Accordion("Neue Stimme aus Referenz-Audio (Chatterbox, 5–15 s)", open=False,
                                       visible=cb_installed):
                         with gr.Row():
@@ -259,22 +301,8 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                             with gr.Column(scale=2):
                                 ref_name = gr.Textbox(label="Name der Stimme", placeholder="kommandantin")
                                 ref_save = gr.Button("Stimme speichern")
-                    with gr.Row():
-                        seed = gr.Number(value=int(pick_setting(S, "seed", 0, lo=0)), precision=0, label="Seed")
-                        random_seed = gr.Checkbox(value=bool(pick_setting(S, "random_seed", True, [True, False])),
-                                                  label="Zufälliger Seed")
-                    transition = gr.Dropdown([("Harter Schnitt", "cut"), ("Überblendung", "crossfade")],
-                                             value=pick_setting(S, "transition", "cut", ["cut", "crossfade"]),
-                                             label="Übergang zwischen Absätzen", visible=False)
-                    export_dir = gr.Textbox(label="Zielordner der .mpg-Datei (Profil)", visible=False)
-                    overwrite = gr.Checkbox(value=False, label="Vorhandene Clips überschreiben", visible=False)
-                    template = gr.Dropdown(list(templates), value=pick_setting(S, "template", next(iter(templates)), list(templates)),
-                                           label="Vorlage")
-                    prompt = gr.Textbox(label="Bewegungs-Prompt", lines=2,
-                                        value=pick_setting(S, "prompt", next(iter(templates.values()))))
                     engine = gr.Dropdown(list(pipeline.video_engines), value=next(iter(pipeline.video_engines)),
                                          label="Video-Engine")
-                res_hint = gr.Markdown()
 
             with gr.Tab("Video→Video", id="v2v", visible=v2v is not None) as tab_v2v:
                 vc = cfg.get("v2v", {})
@@ -409,6 +437,8 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                 out[0], out[1] = {**out[0]}, {**out[1]}
             return tuple(out)
 
+        # Auf schmalen Bildschirmen (Handy) die Klappbereiche zuklappen, damit die Seite kompakt bleibt wie bisher
+        demo.load(None, None, None, js=COLLAPSE_MOBILE_JS)
         demo.load(on_restore, [profile, text, speed, lead_in], [resolution, fps, clip, profile_info, export_dir, overwrite,
                 tab_v2v, tab_list, transition, text, counter, seg_panel], **light)
 
