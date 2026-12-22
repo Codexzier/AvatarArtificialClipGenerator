@@ -32,6 +32,11 @@ def is_segments(p: dict | None) -> bool:
     return bool(p) and p.get("mode") == "segments"
 
 
+def is_v2v(p: dict | None) -> bool:
+    """Profil „Entwurfs Video zu Video“: nur die Video→Video-Bedienung."""
+    return bool(p) and p.get("mode") == "v2v"
+
+
 def split_paragraphs(text: str) -> list[str]:
     """Absätze = durch Leerzeilen getrennte Blöcke; Zeilenumbrüche innerhalb eines Absatzes werden zu Leerzeichen."""
     blocks = re.split(r"\n\s*\n", (text or "").strip())

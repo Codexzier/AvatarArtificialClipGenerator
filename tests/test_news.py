@@ -135,3 +135,11 @@ def test_segment_html_renders_bars():
     t.update(1, state="Video", frac=0.45, detail="Schritt 2/4")
     out = segment_html(t)
     assert "Absatz 1</b> · Video · Schritt 2/4" in out and "width:45%" in out and "&lt;Absatz&gt;" in out
+
+
+def test_v2v_profile_flag():
+    from app.profiles import is_v2v
+    cfg = load_config()
+    p = get_profile(cfg, "entwurf_v2v")
+    assert is_v2v(p) and p["label"] == "Entwurfs Video zu Video"
+    assert not is_export(p) and not is_segments(p) and not is_v2v(get_profile(cfg, "nachrichtensprecher"))

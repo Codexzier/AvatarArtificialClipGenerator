@@ -118,9 +118,11 @@ scripts/download_chatterbox.sh --yes     # lädt nach models/chatterbox
   angepasst, die Satzpausen wie bei Piper.
 - Chatterbox versieht jede Ausgabe mit einem unhörbaren Wasserzeichen (Resemble Perth).
 
-## Video → Video (Tab „Video→Video“)
+## Video → Video (Profil „Entwurfs Video zu Video“)
 
-Ein vorhandener Clip (Spielaufnahme, Mock-Render) gibt Bewegung und Aufbau vor, der Prompt bestimmt Inhalt und Aussehen.
+Im Profil „Entwurfs Video zu Video“ (Combobox ganz oben) zeigt die App nur diese Bedienung (Tabs „Erstellen“ und
+„Liste“ sind dort ausgeblendet). Ein vorhandener Clip (Spielaufnahme, Mock-Render) gibt Bewegung und Aufbau vor,
+der Prompt bestimmt Inhalt und Aussehen.
 Modell: **Wan 2.2 Fun Control 5B** (offizielle ComfyUI-Vorlage `video_wan2_2_5B_fun_control`), 24 fps, höchstens 5 s
 (121 Bilder); längere Clips werden gekürzt, der Clip wird füllend auf die Zielgröße skaliert und mittig beschnitten.
 

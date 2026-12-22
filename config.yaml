@@ -82,6 +82,9 @@ profiles:
     audio_channels: 1
     audio_bitrate: 96k
     export_dir: outputs/mondschuerfer   # später auf assets/clips des Spiels stellen
+  entwurf_v2v:
+    label: "Entwurfs Video zu Video"
+    mode: v2v                # zeigt nur den Tab Video→Video (Clip als Vorlage, max. 5 s, siehe v2v)
   nachrichtensprecher:
     label: "Nachrichtensprecher"
     mode: segments           # längerer Text: je Absatz ein Video, am Ende zusammengeschnitten

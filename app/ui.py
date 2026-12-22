@@ -22,7 +22,8 @@ from app.settings_store import SettingsStore, pick as pick_setting
 from app.system_info import describe, gpu_status
 from app.storage import safe_name
 from app.text_markup import strip_pauses
-from app.profiles import INDIVIDUAL, clip_id, get_profile, is_export, is_segments, profile_choices, split_paragraphs
+from app.profiles import (INDIVIDUAL, clip_id, get_profile, is_export, is_segments, is_v2v, profile_choices,
+                          split_paragraphs)
 from app.sysinfo import memory_hint
 
 QUALITY_LABELS = {"preview": "Vorschau (2 s)", "fast": "Schnell", "normal": "Normal", "high": "Hoch"}
@@ -218,7 +219,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
             gr.Markdown("  \n".join(notes))
 
         with gr.Tabs() as tabs:
-            with gr.Tab("Erstellen", id="erstellen"):
+            with gr.Tab("Erstellen", id="erstellen") as tab_create:
                 # Vorschlag A: links Eingabe, rechts Einstellungen; auf schmalen Bildschirmen (Handy) untereinander
                 with gr.Row(equal_height=False):
                     with gr.Column(scale=5, min_width=340):
@@ -304,35 +305,42 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                     engine = gr.Dropdown(list(pipeline.video_engines), value=next(iter(pipeline.video_engines)),
                                          label="Video-Engine")
 
-            with gr.Tab("Video→Video", id="v2v", visible=v2v is not None) as tab_v2v:
+            # nur im Profil „Entwurfs Video zu Video“ aktiv (deaktivierte Tabs blendet das CSS aus)
+            with gr.Tab("Video→Video", id="v2v", visible=v2v is not None, interactive=False) as tab_v2v:
                 vc = cfg.get("v2v", {})
                 with gr.Row():
                     v_in = gr.Video(label=f"Eingabe-Clip (max. {vc.get('max_seconds', 5)} s)", sources=["upload"],
                                     height=110, scale=1)
                     v_ref = gr.Image(label="Referenzbild (optional)", type="filepath", height=110,
                                      sources=["upload", "clipboard"], scale=1)
-                v_prompt = gr.Textbox(show_label=False, lines=2, max_lines=3,
+                v_prompt = gr.Textbox(value=pick_setting(S, "v_prompt", ""), show_label=False, lines=2, max_lines=3,
                                       placeholder="Was soll zu sehen sein? z. B. Ein Mondfahrzeug fährt über Regolith …")
                 with gr.Row():
                     v_style = gr.Dropdown([(s["label"], k) for k, s in vc.get("styles", {}).items()],
-                                          value="fotorealistisch", label="Stil", scale=1)
-                    v_control = gr.Dropdown([(label, k) for k, label in CONTROL_MODES.items()], value="canny",
+                                          value=pick_setting(S, "v_style", "fotorealistisch", list(vc.get("styles", {}))),
+                                          label="Stil", scale=1)
+                    v_control = gr.Dropdown([(label, k) for k, label in CONTROL_MODES.items()],
+                                            value=pick_setting(S, "v_control", "canny", list(CONTROL_MODES)),
                                             label="Steuerung", scale=1)
                 with gr.Row():
-                    v_res = gr.Dropdown(list(vc.get("resolutions", {})), value=next(iter(vc.get("resolutions", {"": 0}))),
+                    v_res = gr.Dropdown(list(vc.get("resolutions", {})),
+                                        value=pick_setting(S, "v_res", next(iter(vc.get("resolutions", {"": 0}))),
+                                                           list(vc.get("resolutions", {}))),
                                         label="Auflösung (24 fps)", scale=1)
                     v_quality = gr.Dropdown([(QUALITY_LABELS.get(k, k), k) for k in vc.get("quality", {})],
-                                            value="normal", label="Qualität", scale=1)
+                                            value=pick_setting(S, "v_quality", "normal", list(vc.get("quality", {}))),
+                                            label="Qualität", scale=1)
                 with gr.Row():
                     v_go = gr.Button("🎬 Clip erzeugen", variant="primary", scale=3)
                     v_stop = gr.Button("⏹", variant="stop", scale=1, min_width=40)
                 v_status = gr.Markdown()
                 with gr.Accordion("Mehr: Dateiname, Seed, Ton", open=False):
                     with gr.Row():
-                        v_name = gr.Textbox(value="v2v", label="Dateiname")
+                        v_name = gr.Textbox(value=pick_setting(S, "v_name", "v2v"), label="Dateiname")
                         v_seed = gr.Number(value=0, precision=0, label="Seed")
                         v_random = gr.Checkbox(value=True, label="Zufälliger Seed")
-                    v_audio = gr.Checkbox(value=True, label="Ton des Eingabe-Clips übernehmen")
+                    v_audio = gr.Checkbox(value=bool(pick_setting(S, "v_audio", True, [True, False])),
+                                          label="Ton des Eingabe-Clips übernehmen")
 
             with gr.Tab("Liste", id="liste") as tab_list:
                 jobs = gr.Dataframe(headers=["Dateiname", "Text", "Status"], datatype=["str", "str", "str"],
@@ -388,13 +396,20 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
 
         def on_profile(key, t, sp, lead=0.0):
             prof = get_profile(cfg, key)
-            news = is_segments(prof)
+            news, draft = is_segments(prof), is_v2v(prof)
             hide = gr.update(visible=False)
             # Gradio 6 blendet Tabs per Update nicht aus; deaktivierte Tabs versteckt stattdessen das CSS
-            common = (gr.update(interactive=not news), gr.update(interactive=not news),
-                      gr.update(visible=news), gr.update(lines=8 if news else 3, max_lines=14 if news else 3,
+            common = (gr.update(interactive=draft and v2v is not None), gr.update(interactive=not news and not draft),
+                      gr.update(visible=news), gr.update(lines=8, max_lines=14 if news else 12,
                       placeholder="Absätze durch eine Leerzeile trennen …" if news else "Text, den die Figur sagt …"),
-                      text_info(t, key, sp, lead), gr.update(visible=news, value=""))
+                      text_info(t, key, sp, lead), gr.update(visible=news, value=""),
+                      gr.update(interactive=not draft), gr.Tabs(selected="v2v" if draft else "erstellen"))
+            if draft:
+                info = (f"**{prof['label']}:** ein vorhandener Clip (max. {cfg.get('v2v', {}).get('max_seconds', 5)} s) "
+                        "gibt die Bewegung vor, Prompt und Stil das Aussehen (24 fps)"
+                        + ("" if v2v is not None else " · ⚠️ nicht verfügbar"))
+                return (gr.update(interactive=True), gr.update(interactive=True), hide,
+                        gr.update(value=info, visible=True), hide, hide, *common)
             if news:
                 info = (f"**{prof['label']}:** je Absatz ein Video (max. {prof['max_segment_seconds']} s), "
                         "am Ende zusammengeschnitten")
@@ -411,14 +426,16 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
 
         profile.change(on_profile, [profile, text, speed, lead_in], [resolution, fps, clip, profile_info, export_dir, overwrite,
                                                             tab_v2v, tab_list, transition, text, counter,
-                                                            seg_panel], **light)
+                                                            seg_panel, tab_create, tabs], **light)
 
         # --- Zuletzt verwendete Einstellungen ------------------------------------------------------
         remembered = {"profile": profile, "clip": clip, "image": image, "text": text, "voice": voice, "effect": effect,
                       "speed": speed, "pause": pause, "expressiveness": expressiveness, "cfg_weight": cfg_weight,
                       "resolution": resolution, "quality": quality, "fps": fps, "seed": seed,
                       "random_seed": random_seed, "transition": transition, "export_dir": export_dir,
-                      "template": template, "prompt": prompt, "lead_in": lead_in}
+                      "template": template, "prompt": prompt, "lead_in": lead_in,
+                      "v_prompt": v_prompt, "v_style": v_style, "v_control": v_control, "v_res": v_res,
+                      "v_quality": v_quality, "v_name": v_name, "v_audio": v_audio}
 
         def remember(*values):
             data = dict(zip(remembered, values))
@@ -440,7 +457,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
         # Auf schmalen Bildschirmen (Handy) die Klappbereiche zuklappen, damit die Seite kompakt bleibt wie bisher
         demo.load(None, None, None, js=COLLAPSE_MOBILE_JS)
         demo.load(on_restore, [profile, text, speed, lead_in], [resolution, fps, clip, profile_info, export_dir, overwrite,
-                tab_v2v, tab_list, transition, text, counter, seg_panel], **light)
+                tab_v2v, tab_list, transition, text, counter, seg_panel, tab_create, tabs], **light)
 
         voice.change(lambda vid: gr.update(visible=(vid or "").startswith("chatterbox/")), voice, cb_row, **light)
 
@@ -563,6 +580,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
             return str(run_dir / info["filename"]), msg, msg, gr.Tabs(selected="ergebnis")
 
         if v2v is not None:
+            v_go.click(remember, list(remembered.values()), None, **light)
             v_go.click(do_v2v, [v_in, v_ref, v_prompt, v_style, v_control, v_res, v_quality, v_name, v_seed, v_random,
                                 v_audio], [video, result_info, v_status, tabs], concurrency_limit=1,
                        concurrency_id="gpu", show_progress_on=[v_status])
