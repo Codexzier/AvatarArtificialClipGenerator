@@ -1,6 +1,7 @@
 """Pipeline für die Oberfläche: Text -> Audio -> Video -> Muxen -> Speichern."""
 import dataclasses
 import random
+import time
 import uuid
 import threading
 from dataclasses import asdict, dataclass, field
@@ -11,6 +12,7 @@ from PIL import Image
 from app.audio import _ffmpeg, trim_audio, wav_duration
 from app.config import resolve_path
 from app.engines.base import VideoEngine, VideoSettings
+from app.eta import fmt
 from app.pipeline import AudioResult, AudioTooLongError, make_audio
 from app.storage import safe_name, save_run
 from app.tts.base import TTSEngine, TTSSettings, Voice
@@ -40,6 +42,12 @@ class JobRequest:
     expressiveness: float = 0.5     # Chatterbox: Ausdruck
     cfg_weight: float = 0.5         # Chatterbox: Stimmführung
     lead_in: float = 0.0            # Sekunden Stille vor dem Sprechen (Oberfläche: aus config tts.lead_in)
+
+
+def timing(started: float) -> dict:
+    """Start und Dauer eines Jobs für settings.json (Verlauf)."""
+    return {"started_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(started)),
+            "duration_s": round(time.time() - started, 1)}
 
 
 @dataclass
@@ -160,14 +168,18 @@ class Pipeline:
                 "filename": f"{safe_name(req.name)}.mp4", "models": self.cfg["engines"].get(req.engine, {})}
         return final, silent, info
 
-    def render(self, req: JobRequest, wav: Path, progress=None, keep_models: bool = False) -> tuple[Path, dict]:
-        """Video zu fertigem Audio erzeugen, Ton muxen, speichern. Gibt (Ergebnisordner, settings) zurück."""
+    def render(self, req: JobRequest, wav: Path, progress=None, keep_models: bool = False,
+               started: float | None = None) -> tuple[Path, dict]:
+        """Video zu fertigem Audio erzeugen, Ton muxen, speichern. Gibt (Ergebnisordner, settings) zurück.
+        started: Startzeit des ganzen Jobs (time.time()) für die Dauer im Verlauf; sonst ab hier gemessen."""
         report = progress or (lambda f, t: None)
+        started = started or time.time()
         final, silent, info = self._make_video(req, wav, report, keep_models)
         prof = get_profile(self.cfg, req.profile)
         if is_export(prof):
             target = self.check_target(dataclasses.replace(req, overwrite=True))
             info["export"] = str(export_mpeg(silent, wav, target, prof))
+        info.update(timing(started))
         run_dir = save_run(self.outputs, final, wav, req.image, info, req.name)
         report(1.0, "Fertig")
         return run_dir, info
@@ -228,6 +240,7 @@ class Pipeline:
         """Längerer Text: je Absatz ein Video (gleicher Seed, Modelle bleiben geladen), dann zusammenschneiden.
         `tracker` erhält den Fortschritt je Absatz (für die Anzeige in der Oberfläche)."""
         tracker = tracker or SegmentProgress()
+        started = time.time()
 
         def report(f, t):
             tracker.overall, tracker.message = f, t
@@ -249,6 +262,7 @@ class Pipeline:
                         report(0.08 + 0.87 * ((i - 1) + f) / n, f"Absatz {i}/{n}: {t}")
 
                     tracker.update(i, state="Video", frac=0.0, detail="startet")
+                    seg_start = time.time()
                     try:
                         final, _, info = self._make_video(dataclasses.replace(req, text=text), wav, seg_report,
                                                           keep_models=i < n)
@@ -256,7 +270,8 @@ class Pipeline:
                         tracker.update(i, state="Abgebrochen" if "abgebrochen" in str(e).lower() else "Fehler",
                                        detail=str(e)[:80])
                         raise
-                    tracker.update(i, state="fertig", frac=1.0, detail=f"{seconds:.1f} s")
+                    tracker.update(i, state="fertig", frac=1.0,
+                                   detail=f"{seconds:.1f} s Audio · {fmt(time.time() - seg_start)} Rechenzeit")
                     clips.append(final)
                     infos.append({"text": text, "seconds": round(seconds, 2)})
             finally:
@@ -266,6 +281,7 @@ class Pipeline:
             joined = concat_clips(clips, self.work / f"news_{uuid.uuid4().hex[:8]}.mp4", crossfade)
             full_wav = joined.with_suffix(".wav")
             _ffmpeg(["-i", str(joined), "-vn", "-ac", "1", "-c:a", "pcm_s16le", str(full_wav)])
+            info.update(timing(started))
             info.update(text=req.text, paragraphs=infos, segments=n, transition=transition,
                         audio_seconds=round(wav_duration(full_wav), 2), filename=f"{safe_name(req.name)}.mp4")
             extra = {f"teil_{i:02d}.mp4": c for i, c in enumerate(clips, 1)}
@@ -276,8 +292,9 @@ class Pipeline:
     def run(self, req: JobRequest, progress=None) -> tuple[Path, dict]:
         """Einzeljob: Audio + Video. Fehler als Exceptions mit verständlicher Meldung."""
         report = progress or (lambda f, t: None)
+        started = time.time()
         with self._lock:
             self.check_target(req)  # vor der Berechnung: Clip-ID und Zieldatei prüfen
             report(0.0, "Erzeuge Audio")
             audio = self.prepare_audio(req, lambda m: report(0.02, m))
-            return self.render(req, audio.path, lambda f, t: report(0.05 + 0.95 * f, t))
+            return self.render(req, audio.path, lambda f, t: report(0.05 + 0.95 * f, t), started=started)

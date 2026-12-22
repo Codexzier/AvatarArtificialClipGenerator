@@ -1,5 +1,6 @@
 """Video -> Video: Eingabe-Clip vorbereiten, mit Prompt und Stil neu erzeugen, Ton übernehmen, speichern."""
 import random
+import time
 import threading
 import uuid
 from dataclasses import asdict, dataclass
@@ -7,6 +8,7 @@ from pathlib import Path
 
 from app.config import resolve_path
 from app.engines.wan_fun_control import V2VSettings, WanFunControlEngine
+from app.jobs import timing
 from app.storage import safe_name, save_run
 from app.video_post import extract_audio, mux_audio, prepare_control_clip
 
@@ -51,6 +53,7 @@ class V2VPipeline:
         w, h = c["resolutions"][req.resolution]
         q = c["quality"][req.quality]
         fps = self.engine.fps
+        started = time.time()
         with self._lock:
             if self.release_tts:
                 self.release_tts()  # Chatterbox-VRAM freigeben
@@ -73,6 +76,7 @@ class V2VPipeline:
                     "steps": q["steps"], "cfg": q["cfg"], "width": w, "height": h, "fps": fps, "frames": length,
                     "seconds": round(seconds, 2), "quality": req.quality, "filename": f"{name}.mp4",
                     "engine": self.engine.name, "models": self.engine.models}
+            info.update(timing(started))
             extra = {"input.mp4": control}
             if req.ref_image:
                 extra[f"referenz{req.ref_image.suffix.lower()}"] = req.ref_image

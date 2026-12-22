@@ -114,7 +114,7 @@ def test_tracker_follows_each_paragraph(news):
     assert snapshots[0] == [("Video", 0.0), ("Sprache fertig", 0.0), ("Sprache fertig", 0.0)]
     assert snapshots[2] == [("fertig", 1.0), ("fertig", 1.0), ("Video", 0.0)]
     assert [it["state"] for it in tracker.items] == ["fertig"] * 3 and tracker.overall == 1.0
-    assert tracker.items[1]["detail"] == "4.4 s"
+    assert tracker.items[1]["detail"].startswith("4.4 s Audio · ") and "Rechenzeit" in tracker.items[1]["detail"]
 
 
 def test_tracker_marks_failed_paragraph(news):

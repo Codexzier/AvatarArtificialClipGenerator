@@ -94,6 +94,10 @@ scripts/start.sh        # startet ComfyUI (falls nicht schon aktiv) und die App 
   Einstellungen (Profil, Bild, Text, Stimme, Regler, Auflösung, Qualität, Bildrate, Seed, Übergang, Dateiname/Clip-ID,
   Zielordner, Bewegung) in `.work/last_settings.json` und setzt sie beim nächsten Start wieder ein. Nicht mehr vorhandene
   Werte (z. B. eine gelöschte Stimme) fallen auf den Standard zurück. Datei löschen = Werkseinstellungen.
+- **Laufzeit und Restzeit:** Beim Generieren zeigt die Statuszeile „Laufzeit · Rest ca.“. Die Restzeit ergibt sich aus
+  dem Tempo der Rechenschritte (Ladezeiten der Modelle zählen nicht mit); vor dem ersten Schritt aus früheren Läufen
+  mit gleicher Qualität und Auflösung, hochgerechnet auf die Textlänge. Im Nachrichtensprecher steht je Absatz die
+  Rechenzeit. Der Verlauf zeigt die Dauer jedes Laufs (ältere Einträge ohne Angabe: „–“).
 - **Verlauf:** bisherige Clips mit ihren Einstellungen (`outputs/<Datum_Uhrzeit>/`).
 - Fehlt Auslagerungsspeicher (Swap < 8 GB bei < 48 GB RAM), zeigt die App einen Hinweis.
 

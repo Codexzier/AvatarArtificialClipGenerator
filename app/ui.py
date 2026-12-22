@@ -11,6 +11,7 @@ from app.audio import EFFECT_LABELS
 from app.comfy.client import ComfyCancelled
 from app.batch import BatchRunner, parse_bulk, parse_rows
 from app.config import resolve_path
+from app.eta import Eta, fmt, history_estimate
 from app.history import list_runs
 from app.tts.chatterbox_engine import add_reference_voice
 from app.engines.wan_fun_control import CONTROL_MODES
@@ -365,7 +366,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
 
             with gr.Tab("Verlauf", id="verlauf") as history_tab:
                 refresh = gr.Button("Aktualisieren")
-                table = gr.Dataframe(headers=["Zeit", "Stufe", "Auflösung", "Seed", "Text"], interactive=False,
+                table = gr.Dataframe(headers=["Zeit", "Dauer", "Stufe", "Auflösung", "Seed", "Text"], interactive=False,
                                      max_height=120)
                 h_video = gr.Video(label="Clip", interactive=False, height=200)
                 with gr.Accordion("settings.json", open=False):
@@ -504,6 +505,15 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
         listen.click(do_listen, [text, voice, speed, pause, effect, expressiveness, cfg_weight, profile, quality, lead_in],
                      [listen_audio, status])
 
+        def prior_estimate(t, res, ql, sp, lead, prof) -> float | None:
+            """Dauer aus früheren Läufen, hochgerechnet auf die geschätzte Audiolänge des Textes."""
+            if is_export(prof):
+                res = prof["resolution"]
+            w, h = v["resolutions"].get(res, (0, 0))
+            clean, pauses = strip_pauses(t)
+            audio = len(clean) / (cfg["limits"]["chars_per_second"] * max(sp or 1, 0.1)) + pauses + (lead or 0)
+            return history_estimate(pipeline.outputs, ql, w, h, audio)
+
         def do_generate(img, t, vid, sp, pa, ef, pr, res, ql, sd, rnd, eng, fps_, prof_key, cid, exp, over, ex, cw,
                         trans, lead):
             if not img:
@@ -520,6 +530,11 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                              overwrite=bool(over), expressiveness=ex, cfg_weight=cw, transition=trans if news else None,
                              lead_in=lead)
             tracker, result = SegmentProgress(), {}
+            eta = Eta(prior_estimate(t, res, ql, sp, lead, prof), start_at=0.09 if news else 0.06)
+
+            def show(f, msg):
+                eta.update(f)
+                return f"{f * 100:.0f} % · {msg} · {eta.text()}"
 
             def work():
                 try:
@@ -532,7 +547,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                     worker = threading.Thread(target=work, daemon=True)
                     worker.start()
                     while worker.is_alive():
-                        yield (gr.update(), gr.update(), f"{tracker.overall * 100:.0f} % · {tracker.message}",
+                        yield (gr.update(), gr.update(), show(tracker.overall, tracker.message),
                                gr.update(), segment_html(tracker))
                         worker.join(0.7)
                     if "error" in result:
@@ -541,7 +556,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                 else:
                     run_dir, info = yield from follow(
                         run_in_background(lambda report: pipeline.run(req, report)),
-                        lambda f, msg: (gr.update(), gr.update(), f"{f * 100:.0f} % · {msg}", gr.update(), ""))
+                        lambda f, msg: (gr.update(), gr.update(), show(f, msg), gr.update(), ""))
             except ComfyCancelled:
                 yield None, "Abgebrochen.", "Abgebrochen.", gr.Tabs(), segment_html(tracker) if news else ""
                 return
@@ -550,7 +565,8 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
             msg = (f"Fertig: `{run_dir.name}` · Seed {info['seed']} · "
                    f"{info['audio_seconds']} s · {info['width']}x{info['height']} · {info['fps']} fps"
                    + (f" · {info['segments']} Teile" if info.get("segments") else "")
-                   + (f" · exportiert: `{info['export']}`" if info.get("export") else ""))
+                   + (f" · exportiert: `{info['export']}`" if info.get("export") else "")
+                   + f" · Dauer {fmt(info.get('duration_s'))}")
             yield (str(run_dir / info["filename"]), msg, msg, gr.Tabs(selected="ergebnis"),
                    segment_html(tracker) if news else "")
 
@@ -564,20 +580,28 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
         stop_list.click(runner.cancel, None, None, queue=False)
 
         # --- Video -> Video ------------------------------------------------------------------
-        def do_v2v(vid_in, ref, pr, st, ctl, res, ql, nm, sd, rnd, aud, progress=gr.Progress()):
+        def do_v2v(vid_in, ref, pr, st, ctl, res, ql, nm, sd, rnd, aud):
             if not vid_in:
                 raise gr.Error("Bitte einen Eingabe-Clip hochladen.")
             req = V2VRequest(Path(vid_in), pr or "", st, ctl, res, ql, None if rnd else int(sd),
                              Path(ref) if ref else None, bool(aud), nm or "v2v")
+            w, h = cfg["v2v"]["resolutions"].get(res, (0, 0))
+            eta = Eta(history_estimate(pipeline.outputs, ql, w, h, kind="v2v"), start_at=0.04)
+
+            def show(f, msg):
+                eta.update(f)
+                return gr.update(), gr.update(), f"{f * 100:.0f} % · {msg} · {eta.text()}", gr.update()
+
             try:
-                run_dir, info = v2v.run(req, lambda f, d: progress(f, desc=d))
+                run_dir, info = yield from follow(run_in_background(lambda report: v2v.run(req, report)), show)
             except ComfyCancelled:
-                return None, "Abgebrochen.", "Abgebrochen.", gr.Tabs()
+                yield None, "Abgebrochen.", "Abgebrochen.", gr.Tabs()
+                return
             except (ValueError, RuntimeError) as e:
                 raise gr.Error(str(e))
             msg = (f"Fertig: `{run_dir.name}` · Seed {info['seed']} · {info['seconds']} s · "
-                   f"{info['width']}x{info['height']} · 24 fps")
-            return str(run_dir / info["filename"]), msg, msg, gr.Tabs(selected="ergebnis")
+                   f"{info['width']}x{info['height']} · 24 fps · Dauer {fmt(info.get('duration_s'))}")
+            yield str(run_dir / info["filename"]), msg, msg, gr.Tabs(selected="ergebnis")
 
         if v2v is not None:
             v_go.click(remember, list(remembered.values()), None, **light)
@@ -611,11 +635,14 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                 runner.start(items, template, bool(rnd))
             except RuntimeError as e:
                 raise gr.Error(str(e))
+            eta = Eta(start_at=0.11)
             while runner.running:
-                yield [it.row() for it in items], f"{runner.progress * 100:.0f} % · {runner.message}"
+                eta.update(runner.progress)
+                yield [it.row() for it in items], f"{runner.progress * 100:.0f} % · {runner.message} · {eta.text()}"
                 time.sleep(1)
             ok = sum(it.status == "fertig" for it in items)
-            yield [it.row() for it in items], f"{runner.message}: {ok} von {len(items)} fertig (Ordner `outputs/`)"
+            yield [it.row() for it in items], (f"{runner.message}: {ok} von {len(items)} fertig (Ordner `outputs/`) · "
+                                               f"Dauer {fmt(eta.elapsed())}")
 
         start_list.click(remember, list(remembered.values()), None, **light)
         start_list.click(do_batch, [jobs, image, voice, speed, pause, effect, prompt, resolution, quality, seed,
@@ -625,8 +652,8 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
 
         def load_history():
             runs = list_runs(pipeline.outputs)
-            rows = [[r["name"], r["settings"].get("quality", ""), f"{r['settings'].get('width', '')}x"
-                     f"{r['settings'].get('height', '')}", r["settings"].get("seed", ""),
+            rows = [[r["name"], fmt(r["settings"].get("duration_s")), r["settings"].get("quality", ""),
+                     f"{r['settings'].get('width', '')}x{r['settings'].get('height', '')}", r["settings"].get("seed", ""),
                      (r["settings"].get("text", "") or "")[:80]] for r in runs]
             return rows
 
