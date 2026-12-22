@@ -94,6 +94,13 @@ scripts/start.sh        # startet ComfyUI (falls nicht schon aktiv) und die App 
   Einstellungen (Profil, Bild, Text, Stimme, Regler, Auflösung, Qualität, Bildrate, Seed, Übergang, Dateiname/Clip-ID,
   Zielordner, Bewegung) in `.work/last_settings.json` und setzt sie beim nächsten Start wieder ein. Nicht mehr vorhandene
   Werte (z. B. eine gelöschte Stimme) fallen auf den Standard zurück. Datei löschen = Werkseinstellungen.
+- **Bewegungs-Vorlagen:** Mit „＋“ eine eigene Vorlage anlegen: Titel und Beschreibung auf Deutsch eingeben,
+  „Übersetzen“ zeigt darunter den englischen Prompt (anpassbar), „Vorlage speichern“ nimmt sie in die Auswahl auf.
+  Bei Auswahl wird der englische Prompt ins Prompt-Feld übernommen; eigene Vorlagen lassen sich mit 🗑 löschen.
+  Gespeichert in `data/bewegungsvorlagen.json` (nicht im Repo). Die Übersetzung läuft lokal auf der CPU (Argos-Translate-
+  Modell Deutsch→Englisch über CTranslate2, ca. 150 MB, kein PyTorch nötig):
+  `python scripts/download_translator.py` (zeigt die Größe), `… --yes` (lädt). Lehnt der Server den direkten Download ab,
+  die Datei im Browser laden und mit `python scripts/download_translator.py --file <Datei>` installieren.
 - **Laufzeit und Restzeit:** Beim Generieren zeigt die Statuszeile „Laufzeit · Rest ca.“. Die Restzeit ergibt sich aus
   dem Tempo der Rechenschritte (Ladezeiten der Modelle zählen nicht mit); vor dem ersten Schritt aus früheren Läufen
   mit gleicher Qualität und Auflösung, hochgerechnet auf die Textlänge. Im Nachrichtensprecher steht je Absatz die

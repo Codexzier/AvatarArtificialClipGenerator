@@ -5,3 +5,5 @@ gradio
 websocket-client
 requests
 pytest
+ctranslate2
+sentencepiece

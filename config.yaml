@@ -3,6 +3,7 @@ paths:
   voices_dir: voices          # Unterordner pro TTS-Engine, z. B. voices/piper/*.onnx
   outputs_dir: outputs
   work_dir: .work             # temporäre Dateien
+  templates_file: data/bewegungsvorlagen.json   # eigene Bewegungs-Vorlagen (nicht im Repo)
   comfyui_dir: ComfyUI
 
 comfyui:
@@ -137,3 +138,8 @@ server:
     timeout: 20              # Sekunden, bis eine Prüfung als fehlgeschlagen gilt
     failures: 3              # so viele Fehlschläge in Folge (je 1 min) bis zum Neustart
     grace: 180               # Sekunden Schonfrist nach einem Neustart
+
+# Übersetzung Deutsch -> Englisch für eigene Bewegungs-Vorlagen (lokal, CPU; scripts/download_translator.py)
+translate:
+  model_dir: models/translate/de_en
+  url: https://argos-net.com/v1/translate-de_en-1_3.argosmodel

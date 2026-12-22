@@ -13,6 +13,8 @@ from app.batch import BatchRunner, parse_bulk, parse_rows
 from app.config import resolve_path
 from app.eta import Eta, fmt, history_estimate
 from app.history import list_runs
+from app.templates_store import TemplateStore
+from app.translate import Translator
 from app.tts.chatterbox_engine import add_reference_voice
 from app.engines.wan_fun_control import CONTROL_MODES
 from app.jobs import JobRequest, Pipeline, SegmentProgress, suggest_resolution
@@ -191,7 +193,10 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
     cfg = pipeline.cfg
     v = cfg["video"]
     voice_choices = [(f"[{vo.engine}] {vo.label}", vo.id) for vo in pipeline.voices.values()]
-    templates = cfg["ui"]["motion_templates"]
+    tstore = TemplateStore(cfg["ui"]["motion_templates"],
+                           resolve_path(cfg["paths"].get("templates_file", "data/bewegungsvorlagen.json")))
+    templates = tstore.all()
+    translator = Translator(resolve_path(cfg["translate"]["model_dir"])) if "translate" in cfg else None
     resolutions = list(v["resolutions"])
     effects = [(label, key) for key, label in EFFECT_LABELS.items()]
     qualities = [(QUALITY_LABELS.get(k, k), k) for k in v["quality"]]
@@ -232,11 +237,22 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                                               placeholder="Text, den die Figur sagt …", scale=3, min_width=180)
                         counter = gr.Markdown(char_info("", cfg))
                         with gr.Accordion("Bewegung", open=True, elem_classes="collapse-mobile"):
-                            with gr.Row():
-                                template = gr.Dropdown(list(templates),
-                                                       value=pick_setting(S, "template", next(iter(templates)),
-                                                                          list(templates)),
+                            start_template = pick_setting(S, "template", next(iter(templates)), list(templates))
+                            with gr.Row(equal_height=True):
+                                template = gr.Dropdown(list(templates), value=start_template,
                                                        label="Bewegungs-Vorlage", scale=5)
+                                tpl_add = gr.Button("＋", scale=0, min_width=42)
+                                tpl_del = gr.Button("🗑", scale=0, min_width=42, visible=tstore.is_user(start_template))
+                            with gr.Group(visible=False) as tpl_box:
+                                tpl_title = gr.Textbox(label="Titel der neuen Vorlage", placeholder="Kommandantin ernst")
+                                tpl_de = gr.Textbox(label="Beschreibung (Deutsch)", lines=2,
+                                                    placeholder="Die Kommandantin blickt ernst in die Kamera …")
+                                tpl_translate = gr.Button("Übersetzen")
+                                tpl_en = gr.Textbox(label="Prompt (Englisch, wird verwendet; anpassbar)", lines=2)
+                                with gr.Row():
+                                    tpl_save = gr.Button("Vorlage speichern", variant="primary")
+                                    tpl_cancel = gr.Button("Abbrechen")
+                                tpl_msg = gr.Markdown()
                             prompt = gr.Textbox(label="Bewegungs-Prompt", lines=2, max_lines=3,
                                                 value=pick_setting(S, "prompt", next(iter(templates.values()))))
                     with gr.Column(scale=6, min_width=340):
@@ -390,7 +406,47 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
         light = dict(queue=False, trigger_mode="always_last", show_progress="hidden")
         for source in (text, speed, lead_in):
             source.change(None, [text, profile, speed, lead_in], counter, js=counter_js(cfg), **light)
-        template.change(lambda t: templates[t], template, prompt, **light)
+        # --- Bewegungs-Vorlagen: Auswahl, neu anlegen (mit Übersetzung), löschen -----------------------
+        def on_template(title):
+            all_t = tstore.all()
+            return (gr.update(value=all_t[title]) if title in all_t else gr.update(),
+                    gr.update(visible=tstore.is_user(title)))
+
+        template.change(on_template, template, [prompt, tpl_del], **light)
+        tpl_add.click(lambda: (gr.update(visible=True), "", "", "", ""), None,
+                      [tpl_box, tpl_title, tpl_de, tpl_en, tpl_msg], **light)
+        tpl_cancel.click(lambda: gr.update(visible=False), None, tpl_box, **light)
+
+        def do_translate(text_de):
+            if not (text_de or "").strip():
+                raise gr.Error("Bitte zuerst eine deutsche Beschreibung eingeben.")
+            if translator is None or not translator.available():
+                return gr.update(), ("Übersetzer nicht installiert (`python scripts/download_translator.py --yes`, "
+                                     "ca. 150 MB). Den englischen Prompt kannst du auch selbst eintragen.")
+            return translator.translate(text_de), "Übersetzt. Prüfen, bei Bedarf anpassen, dann speichern."
+
+        tpl_translate.click(do_translate, tpl_de, [tpl_en, tpl_msg], show_progress="minimal")
+
+        def do_save_template(title, text_de, text_en):
+            try:
+                tstore.save(title, text_de, text_en)
+            except ValueError as e:
+                raise gr.Error(str(e))
+            title = title.strip()
+            return (gr.update(choices=tstore.titles(), value=title), text_en.strip(), gr.update(visible=False),
+                    gr.update(visible=True), f"Vorlage **{title}** gespeichert.")
+
+        tpl_save.click(do_save_template, [tpl_title, tpl_de, tpl_en], [template, prompt, tpl_box, tpl_del, status],
+                       **light)
+
+        def do_delete_template(title):
+            if not tstore.delete(title):
+                return gr.update(), gr.update(), gr.update(), "Eingebaute Vorlagen lassen sich nicht löschen."
+            first = tstore.titles()[0]
+            return (gr.update(choices=tstore.titles(), value=first), tstore.all()[first], gr.update(visible=False),
+                    f"Vorlage **{title}** gelöscht.")
+
+        tpl_del.click(do_delete_template, template, [template, prompt, tpl_del, status], **light)
         resolution.change(lambda r: HINT_720 if r.startswith("720") else "", resolution, res_hint, **light)
         image.change(lambda p, prof: gr.update(value=suggest_resolution(Path(p), v["resolutions"]))
                      if p and prof == INDIVIDUAL else gr.update(), [image, profile], resolution, **light)
