@@ -86,6 +86,14 @@ profiles:
   entwurf_v2v:
     label: "Entwurfs Video zu Video"
     mode: v2v                # zeigt nur den Tab Video→Video (Clip als Vorlage, max. 5 s, siehe v2v)
+  komoedie:
+    label: "Komödie"
+    mode: dialog             # Dialog zweier Figuren: je Zeile ein Video mit Bild und Stimme des Sprechers, dann Schnitt
+    max_segment_seconds: 10  # Grenze je Zeile (Wan 2.2 S2V)
+    max_segments: 40
+    line_pause: 0.3          # Sekunden Stille nach jeder Zeile (Figur bleibt im Bild)
+    transition: cut          # cut = harter Schnitt, crossfade = Überblendung
+    crossfade_seconds: 0.3
   nachrichtensprecher:
     label: "Nachrichtensprecher"
     mode: segments           # längerer Text: je Absatz ein Video, am Ende zusammengeschnitten

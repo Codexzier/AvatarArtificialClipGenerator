@@ -16,7 +16,7 @@ from app.eta import fmt
 from app.pipeline import AudioResult, AudioTooLongError, make_audio
 from app.storage import safe_name, save_run
 from app.tts.base import TTSEngine, TTSSettings, Voice
-from app.profiles import clip_id, export_path, get_profile, is_export, is_segments, split_paragraphs
+from app.profiles import clip_id, export_path, get_profile, is_dialog, is_export, is_segments, split_paragraphs
 from app.video_post import concat_clips, export_mpeg, mux_audio, pad_audio
 
 
@@ -42,6 +42,9 @@ class JobRequest:
     expressiveness: float = 0.5     # Chatterbox: Ausdruck
     cfg_weight: float = 0.5         # Chatterbox: Stimmführung
     lead_in: float = 0.0            # Sekunden Stille vor dem Sprechen (Oberfläche: aus config tts.lead_in)
+    image2: Path | None = None      # Komödie: Bild von Sprecher 2
+    voice2_id: str | None = None    # Komödie: Stimme von Sprecher 2
+    dialog: list | None = None      # Komödie: [(Sprecher 1|2, Text), ...]
 
 
 def timing(started: float) -> dict:
@@ -57,8 +60,10 @@ class SegmentProgress:
     overall: float = 0.0
     message: str = ""
 
-    def start(self, paragraphs: list[str]) -> None:
-        self.items = [{"text": t, "state": "wartet", "frac": 0.0, "detail": ""} for t in paragraphs]
+    def start(self, paragraphs: list[str], labels: list[str] | None = None) -> None:
+        labels = labels or [f"Absatz {i}" for i in range(1, len(paragraphs) + 1)]
+        self.items = [{"text": t, "label": lab, "state": "wartet", "frac": 0.0, "detail": ""}
+                      for t, lab in zip(paragraphs, labels)]
 
     def update(self, number: int, **values) -> None:
         if 0 < number <= len(self.items):
@@ -185,50 +190,72 @@ class Pipeline:
         return run_dir, info
 
     # --- Nachrichtensprecher: Absatz für Absatz ---------------------------------------------------
-    def _segment_audio(self, req: JobRequest, report, tracker: "SegmentProgress | None" = None
-                       ) -> list[tuple[str, Path, float]]:
-        """Sprache aller Absätze (erst alle, dann die Videos). Mit Absatzpause am Ende jedes Absatzes außer dem letzten."""
+    def _parts(self, req: JobRequest, need_images: bool = True) -> list[dict]:
+        """Teile eines mehrteiligen Clips: Absätze (Nachrichtensprecher) oder Dialogzeilen (Komödie), je mit Text,
+        Stimme, Bild und Bezeichnung."""
         prof = get_profile(self.cfg, req.profile)
-        paras = split_paragraphs(req.text)
-        if not paras:
-            raise ValueError("Bitte einen Text eingeben (Absätze durch eine Leerzeile trennen).")
-        if len(paras) > prof.get("max_segments", 30):
-            raise ValueError(f"Zu viele Absätze ({len(paras)}), erlaubt sind {prof.get('max_segments', 30)}.")
+        if is_dialog(prof):
+            if not req.dialog:
+                raise ValueError("Bitte Dialogzeilen eingeben (Sprecher 1 oder 2 und Text).")
+            if need_images and not req.image2:
+                raise ValueError("Bitte ein Bild für Sprecher 2 hochladen.")
+            voices = {1: req.voice_id, 2: req.voice2_id or req.voice_id}
+            images = {1: req.image, 2: req.image2}
+            parts = [{"text": t, "voice_id": voices[s], "image": images[s], "speaker": s,
+                      "label": f"Zeile {i} (Sprecher {s})"} for i, (s, t) in enumerate(req.dialog, 1)]
+            kind = "Zeilen"
+        else:
+            parts = [{"text": t, "voice_id": req.voice_id, "image": req.image, "label": f"Absatz {i}"}
+                     for i, t in enumerate(split_paragraphs(req.text), 1)]
+            if not parts:
+                raise ValueError("Bitte einen Text eingeben (Absätze durch eine Leerzeile trennen).")
+            kind = "Absätze"
+        if len(parts) > prof.get("max_segments", 30):
+            raise ValueError(f"Zu viele {kind} ({len(parts)}), erlaubt sind {prof.get('max_segments', 30)}.")
+        return parts
+
+    def _segment_audio(self, req: JobRequest, report, tracker: "SegmentProgress | None" = None,
+                       need_images: bool = True) -> list[tuple[dict, Path, float]]:
+        """Sprache aller Teile (erst alle, dann die Videos). Mit Pause am Ende jedes Teils außer dem letzten."""
+        prof = get_profile(self.cfg, req.profile)
+        parts = self._parts(req, need_images)
         limit = prof.get("max_segment_seconds", self.cfg["limits"]["max_audio_seconds"])
+        gap = prof.get("paragraph_pause", prof.get("line_pause", 0.0))
         tracker = tracker or SegmentProgress()
-        tracker.start(paras)
+        tracker.start([p["text"] for p in parts], [p["label"] for p in parts])
         out = []
-        for i, text in enumerate(paras, 1):
-            frac = 0.08 * (i - 1) / len(paras)
-            report(frac, f"Sprache: Absatz {i}/{len(paras)}")
+        for i, part in enumerate(parts, 1):
+            frac = 0.08 * (i - 1) / len(parts)
+            report(frac, f"Sprache: {part['label']} ({i}/{len(parts)})")
             tracker.update(i, state="Sprache", detail="wird erzeugt")
 
-            def status(message, i=i, frac=frac):
+            def status(message, i=i, frac=frac, label=part["label"]):
                 tracker.update(i, detail=message)
-                report(frac, f"Absatz {i}: {message}")
+                report(frac, f"{label}: {message}")
 
             try:
-                # Vorlauf nur vor dem ersten Absatz; zwischen den Absätzen sorgt die Absatzpause für Luft
-                audio = self.prepare_audio(dataclasses.replace(req, text=text, lead_in=req.lead_in if i == 1 else 0.0),
-                                           status)
+                # Vorlauf nur vor dem ersten Teil; danach sorgt die Pause zwischen den Teilen für Luft
+                audio = self.prepare_audio(dataclasses.replace(req, text=part["text"], voice_id=part["voice_id"],
+                                                               lead_in=req.lead_in if i == 1 else 0.0), status)
             except AudioTooLongError as e:
                 tracker.update(i, state="Fehler", detail="zu lang")
-                raise AudioTooLongError(f"Absatz {i}: {e} Bitte den Absatz teilen (Leerzeile einfügen).") from e
+                hint = "Bitte die Zeile teilen." if part.get("speaker") else "Bitte den Absatz teilen (Leerzeile einfügen)."
+                raise AudioTooLongError(f"{part['label']}: {e} {hint}") from e
             except Exception as e:
                 tracker.update(i, state="Fehler", detail=str(e)[:80])
                 raise
             wav, seconds = audio.path, audio.duration
-            pause = min(prof.get("paragraph_pause", 0.0), limit - seconds) if i < len(paras) else 0.0
+            pause = min(gap, limit - seconds) if i < len(parts) else 0.0
             if pause > 0.01:
                 wav = pad_audio(wav, wav.with_name(wav.stem + "_p.wav"), pause)
                 seconds += pause
             tracker.update(i, state="Sprache fertig", detail=f"{seconds:.1f} s")
-            out.append((text, wav, seconds))
+            out.append((part, wav, seconds))
         return out
 
     def preview_segments(self, req: JobRequest, status=None) -> tuple[Path, list[float]]:
         """Probehören im Nachrichtensprecher-Profil: alle Absätze als eine Datei und die gemessenen Längen."""
-        parts = self._segment_audio(req, lambda f, t: status(t) if status else None)
+        parts = self._segment_audio(req, lambda f, t: status(t) if status else None, need_images=False)
         out = self.work / f"news_preview_{uuid.uuid4().hex[:8]}.wav"
         list_file = out.with_suffix(".txt")
         list_file.write_text("".join(f"file '{p}'\n" for _, p, _ in parts), encoding="utf-8")
@@ -256,16 +283,17 @@ class Pipeline:
             parts = self._segment_audio(req, report, tracker)
             n, clips, infos = len(parts), [], []
             try:
-                for i, (text, wav, seconds) in enumerate(parts, 1):
-                    def seg_report(f, t, i=i):
+                for i, (part, wav, seconds) in enumerate(parts, 1):
+                    def seg_report(f, t, i=i, label=part["label"]):
                         tracker.update(i, state="Video", frac=f, detail=t)
-                        report(0.08 + 0.87 * ((i - 1) + f) / n, f"Absatz {i}/{n}: {t}")
+                        report(0.08 + 0.87 * ((i - 1) + f) / n, f"{label} ({i}/{n}): {t}")
 
                     tracker.update(i, state="Video", frac=0.0, detail="startet")
                     seg_start = time.time()
                     try:
-                        final, _, info = self._make_video(dataclasses.replace(req, text=text), wav, seg_report,
-                                                          keep_models=i < n)
+                        final, _, info = self._make_video(
+                            dataclasses.replace(req, text=part["text"], image=part["image"], voice_id=part["voice_id"]),
+                            wav, seg_report, keep_models=i < n)
                     except Exception as e:
                         tracker.update(i, state="Abgebrochen" if "abgebrochen" in str(e).lower() else "Fehler",
                                        detail=str(e)[:80])
@@ -273,7 +301,8 @@ class Pipeline:
                     tracker.update(i, state="fertig", frac=1.0,
                                    detail=f"{seconds:.1f} s Audio · {fmt(time.time() - seg_start)} Rechenzeit")
                     clips.append(final)
-                    infos.append({"text": text, "seconds": round(seconds, 2)})
+                    infos.append({"text": part["text"], "seconds": round(seconds, 2),
+                                  **({"speaker": part["speaker"]} if part.get("speaker") else {})})
             finally:
                 engine.keep_models = False
                 engine.release()
@@ -282,9 +311,14 @@ class Pipeline:
             full_wav = joined.with_suffix(".wav")
             _ffmpeg(["-i", str(joined), "-vn", "-ac", "1", "-c:a", "pcm_s16le", str(full_wav)])
             info.update(timing(started))
-            info.update(text=req.text, paragraphs=infos, segments=n, transition=transition,
+            info.update(text=req.text or "\n".join(f"{p['speaker']}: {p['text']}" for p, _, _ in parts if p.get("speaker")),
+                        paragraphs=infos, segments=n, transition=transition, image=req.image.name,
                         audio_seconds=round(wav_duration(full_wav), 2), filename=f"{safe_name(req.name)}.mp4")
+            if req.image2:
+                info.update(image2=req.image2.name, voice2=req.voice2_id, voice=req.voice_id)
             extra = {f"teil_{i:02d}.mp4": c for i, c in enumerate(clips, 1)}
+            if req.image2:
+                extra[f"sprecher2{req.image2.suffix.lower() or '.png'}"] = req.image2
             run_dir = save_run(self.outputs, joined, full_wav, req.image, info, req.name, extra)
             report(1.0, "Fertig")
             return run_dir, info

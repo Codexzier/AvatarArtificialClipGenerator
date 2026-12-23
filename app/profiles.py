@@ -27,9 +27,19 @@ def is_export(p: dict | None) -> bool:
     return bool(p) and "export_dir" in p
 
 
-def is_segments(p: dict | None) -> bool:
-    """Profil, das längeren Text absatzweise erzeugt und zusammenschneidet (Nachrichtensprecher)."""
+def is_news(p: dict | None) -> bool:
+    """Profil „Nachrichtensprecher“: längerer Text, Absatz für Absatz erzeugt und zusammengeschnitten."""
     return bool(p) and p.get("mode") == "segments"
+
+
+def is_dialog(p: dict | None) -> bool:
+    """Profil „Komödie“: Dialog zweier Figuren, Zeile für Zeile erzeugt und zusammengeschnitten."""
+    return bool(p) and p.get("mode") == "dialog"
+
+
+def is_segments(p: dict | None) -> bool:
+    """Mehrteilige Profile (Absätze oder Dialogzeilen), die Teil für Teil erzeugt und zusammengeschnitten werden."""
+    return bool(p) and p.get("mode") in ("segments", "dialog")
 
 
 def is_v2v(p: dict | None) -> bool:

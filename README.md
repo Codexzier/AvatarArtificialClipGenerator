@@ -78,6 +78,13 @@ scripts/start.sh        # startet ComfyUI (falls nicht schon aktiv) und die App 
   überschreiben“ ersetzt. In der Liste ist die Spalte „Dateiname“ die Clip-ID. Zusätzlich bleibt im Ergebnisordner
   (`outputs/…`) die MP4-Fassung zur Ansicht. Die Qualität (`video_qscale: 3`) und die Audiobitrate (96 kbit/s) sind
   Startwerte, weil die Bitrate im Spiel nicht festgelegt war.
+- **Profil „Komödie“:** Dialog zweier Figuren. Je ein Bild für Sprecher 1 und Sprecher 2, je eine Stimme (auch zwei
+  geklonte Chatterbox-Stimmen). Der Dialog steht in einer Tabelle mit den Spalten „Sprecher“ (1 oder 2) und „Text“; Zeilen
+  per „＋ Sprecher 1“ / „＋ Sprecher 2“ anhängen oder im Klappfeld mehrere Zeilen im Format `1: Text` einfügen. Unter der
+  Tabelle steht die geschätzte Länge je Zeile (max. 10 s je Zeile). Ablauf wie beim Nachrichtensprecher: erst die Sprache
+  aller Zeilen, dann je Zeile ein Video mit Bild und Stimme des Sprechers (gleicher Seed), am Ende Schnitt (hart oder
+  Überblendung), 0,3 s Pause nach jeder Zeile (`profiles.komoedie.line_pause`). Darstellung: Schnitt und Gegenschuss;
+  ein gemeinsames Bild mit beiden Figuren (InfiniteTalk) folgt als Variante B.
 - **Profil „Nachrichtensprecher“:** für längere Texte. Absätze werden durch eine Leerzeile getrennt; unter dem Textfeld
   steht für jeden Absatz die geschätzte Länge und wie viel Zeit bis zur Grenze von 10 s bleibt („Probehören“ misst genau).
   Ablauf: erst wird die Sprache aller Absätze erzeugt (ein zu langer Absatz bricht vor dem ersten Video ab), dann je

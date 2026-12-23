@@ -23,15 +23,15 @@ class SettingsStore:
         tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
         tmp.replace(self.path)
 
-    def keep_image(self, src: str | None) -> str | None:
+    def keep_image(self, src: str | None, name: str = "last_image") -> str | None:
         """Kopiert das Eingabebild an einen festen Ort, weil Gradios Upload-Dateien einen Neustart nicht überleben."""
         if not src or not Path(src).is_file():
             return None
         src = Path(src)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        target = self.path.with_name("last_image" + (src.suffix.lower() or ".png"))
+        target = self.path.with_name(name + (src.suffix.lower() or ".png"))
         if src.resolve() != target.resolve():
-            for old in self.path.parent.glob("last_image.*"):
+            for old in self.path.parent.glob(f"{name}.*"):
                 old.unlink(missing_ok=True)
             shutil.copy2(src, target)
         return str(target)
