@@ -5,6 +5,7 @@ os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")  # alles bleibt lokal
 
 from app.comfy.client import ComfyClient
 from app.config import load_config, resolve_path
+from app.engines.infinitetalk import InfiniteTalkEngine
 from app.engines.wan_fun_control import WanFunControlEngine
 from app.engines.wan_s2v import WanS2VEngine
 from app.jobs import Pipeline
@@ -19,7 +20,12 @@ def build_pipeline(cfg: dict) -> Pipeline:
     cc, v = cfg["comfyui"], cfg["video"]
     wan = WanS2VEngine(cfg["engines"]["wan_s2v"], ComfyClient(cc["host"], cc["port"]),
                        resolve_path(cfg["paths"]["comfyui_dir"]), v["fps"], v["tail_tolerance_frames"], v["trim_frames"])
-    return Pipeline(cfg, tts, voices, {wan.name: wan})
+    engines = {wan.name: wan}
+    if "infinitetalk" in cfg["engines"]:  # Komödie „Gemeinsames Bild“; nicht in der Engine-Auswahl der Oberfläche
+        it = InfiniteTalkEngine(cfg["engines"]["infinitetalk"], ComfyClient(cc["host"], cc["port"]),
+                                resolve_path(cfg["paths"]["comfyui_dir"]))
+        engines[it.name] = it
+    return Pipeline(cfg, tts, voices, engines)
 
 
 def build_v2v(cfg: dict, pipeline: Pipeline) -> V2VPipeline | None:

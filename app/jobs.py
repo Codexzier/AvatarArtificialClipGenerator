@@ -45,6 +45,8 @@ class JobRequest:
     image2: Path | None = None      # Komödie: Bild von Sprecher 2
     voice2_id: str | None = None    # Komödie: Stimme von Sprecher 2
     dialog: list | None = None      # Komödie: [(Sprecher 1|2, Text), ...]
+    layout: str = "cut"             # Komödie: cut = Schnitt mit 2 Bildern, shared = gemeinsames Bild (InfiniteTalk)
+    left_speaker: int = 1           # Komödie, gemeinsames Bild: welcher Sprecher links steht
 
 
 def timing(started: float) -> dict:
@@ -275,6 +277,8 @@ class Pipeline:
                 progress(f, t)
 
         prof = get_profile(self.cfg, req.profile)
+        if is_dialog(prof) and req.layout == "shared":
+            return self._run_shared(req, prof, report, tracker, started)
         transition = req.transition or prof.get("transition", "cut")
         crossfade = prof.get("crossfade_seconds", 0.3) if transition == "crossfade" else 0.0
         req = dataclasses.replace(req, seed=req.seed if req.seed is not None else random.randint(0, 2**32 - 1))
@@ -322,6 +326,73 @@ class Pipeline:
             run_dir = save_run(self.outputs, joined, full_wav, req.image, info, req.name, extra)
             report(1.0, "Fertig")
             return run_dir, info
+
+    def _run_shared(self, req: JobRequest, prof: dict, report, tracker: "SegmentProgress", started: float
+                    ) -> tuple[Path, dict]:
+        """Komödie im gemeinsamen Bild: alle Zeilen sprechen, dann ein Video mit beiden Figuren (InfiniteTalk)."""
+        engine = self.video_engines.get("infinitetalk")
+        if engine is None:
+            raise RuntimeError("InfiniteTalk ist nicht eingerichtet (config.yaml: engines.infinitetalk).")
+        w, h = self.cfg["video"]["resolutions"][req.resolution]
+        if max(w, h) > 832:
+            raise ValueError("Im gemeinsamen Bild geht höchstens 480p (Modell für 480p). "
+                             "Bitte „480p quer“, „480p hoch“ oder „quadratisch“ wählen.")
+        seed = req.seed if req.seed is not None else random.randint(0, 2**32 - 1)
+        steps = engine.steps_for(req.quality)
+        # 16 fps ist die native Rate von Wan 2.2 S2V; InfiniteTalk liefert nativ 25 fps, dann ohne Umrechnung
+        req = dataclasses.replace(req, fps=engine.fps if req.fps == 16 else req.fps)
+        settings = VideoSettings(prompt=req.prompt, width=w, height=h, steps=steps, cfg=1.0, use_lora=True,
+                                 seed=seed, quality=req.quality, output_fps=req.fps)
+        with self._lock:
+            parts = self._segment_audio(req, report, tracker, need_images=False)
+            seconds = sum(s for _, _, s in parts)
+            limit = prof.get("shared_max_seconds", 90)
+            if seconds > limit:
+                raise ValueError(f"Der Dialog ist {seconds:.0f} s lang; im gemeinsamen Bild sind höchstens {limit} s "
+                                 "möglich. Bitte kürzen.")
+            full_wav = self.work / f"dialog_{uuid.uuid4().hex[:8]}.wav"
+            list_file = full_wav.with_suffix(".txt")
+            list_file.write_text("".join(f"file '{p}'\n" for _, p, _ in parts), encoding="utf-8")
+            _ffmpeg(["-f", "concat", "-safe", "0", "-i", str(list_file), "-ac", "1", "-c:a", "pcm_s16le",
+                     str(full_wav)])
+            self.release_tts()  # VRAM für das Videomodell freimachen
+            for i in range(1, len(parts) + 1):
+                tracker.update(i, state="wartet auf Video", frac=0.0, detail="gemeinsames Bild")
+
+            def part_progress(index, frac):
+                tracker.update(index + 1, state="Video", frac=frac, detail=f"{frac * 100:.0f} %")
+
+            engine.keep_models = False
+            self._active = engine
+            try:
+                silent = engine.generate_dialog(
+                    req.image, [(p["speaker"], wav) for p, wav, _ in parts], settings, self.work,
+                    lambda f, t: report(0.08 + 0.88 * f, t), part_progress, left_speaker=req.left_speaker,
+                    split=prof.get("shared_split", 0.5))
+            except Exception as e:
+                for i in range(1, len(parts) + 1):
+                    if tracker.items[i - 1]["state"] != "fertig":
+                        tracker.update(i, state="Abgebrochen" if "abgebrochen" in str(e).lower() else "Fehler",
+                                       detail=str(e)[:80])
+                raise
+            finally:
+                self._active = None
+            for i, (_, _, s) in enumerate(parts, 1):
+                tracker.update(i, state="fertig", frac=1.0, detail=f"{s:.1f} s Audio")
+            report(0.97, "Füge Ton hinzu")
+            final = mux_audio(silent, full_wav, self.work / silent.name.replace("_silent", ""))
+        info = {**asdict(req), "image": req.image.name, "image2": None,
+                "motion_prompt": req.prompt, "seed": seed, "steps": steps, "cfg": 1.0, "lora": True,
+                "width": w, "height": h, "fps": req.fps, "engine": engine.name, "layout": "shared",
+                "text": "\n".join(f"{p['speaker']}: {p['text']}" for p, _, _ in parts),
+                "paragraphs": [{"text": p["text"], "seconds": round(s, 2), "speaker": p["speaker"]} for p, _, s in parts],
+                "segments": len(parts), "voice": req.voice_id, "voice2": req.voice2_id,
+                "audio_seconds": round(wav_duration(full_wav), 2), "filename": f"{safe_name(req.name)}.mp4",
+                "models": self.cfg["engines"].get("infinitetalk", {})}
+        info.update(timing(started))
+        run_dir = save_run(self.outputs, final, full_wav, req.image, info, req.name)
+        report(1.0, "Fertig")
+        return run_dir, info
 
     def run(self, req: JobRequest, progress=None) -> tuple[Path, dict]:
         """Einzeljob: Audio + Video. Fehler als Exceptions mit verständlicher Meldung."""

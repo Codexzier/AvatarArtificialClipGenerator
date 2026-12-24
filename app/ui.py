@@ -199,6 +199,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
     templates = tstore.all()
     translator = Translator(resolve_path(cfg["translate"]["model_dir"])) if "translate" in cfg else None
     resolutions = list(v["resolutions"])
+    ENGINE_CHOICES = [k for k in pipeline.video_engines if k != "infinitetalk"]  # InfiniteTalk nur für die Komödie
     effects = [(label, key) for key, label in EFFECT_LABELS.items()]
     qualities = [(QUALITY_LABELS.get(k, k), k) for k in v["quality"]]
     default_voice = voice_choices[0][1] if voice_choices else None
@@ -241,6 +242,15 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                                               placeholder="Text, den die Figur sagt …", scale=3, min_width=180)
                         counter = gr.Markdown(char_info("", cfg))
                         with gr.Column(visible=False) as dialog_box:
+                            kp = cfg["profiles"].get("komoedie", {})
+                            layout_choices = [(label, key) for key, label in kp.get("layouts", {"cut": "Schnitt"}).items()]
+                            with gr.Row():
+                                layout = gr.Radio(layout_choices, label="Darstellung", scale=3,
+                                                  value=pick_setting(S, "layout", "cut", [k for _, k in layout_choices]))
+                                left_speaker = gr.Radio([("links", 1), ("rechts", 2)], label="Sprecher 1 steht",
+                                                        value=pick_setting(S, "left_speaker", 1, [1, 2]), scale=2,
+                                                        visible=S.get("layout") == "shared")
+                            layout_md = gr.Markdown(visible=False)
                             dialog_table = gr.Dataframe(
                                 headers=["Sprecher", "Text"], datatype=["str", "str"], type="array",
                                 value=S.get("dialog") or [["1", ""]], column_count=(2, "fixed"), row_count=1,
@@ -340,7 +350,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                             with gr.Column(scale=2):
                                 ref_name = gr.Textbox(label="Name der Stimme", placeholder="kommandantin")
                                 ref_save = gr.Button("Stimme speichern")
-                    engine = gr.Dropdown(list(pipeline.video_engines), value=next(iter(pipeline.video_engines)),
+                    engine = gr.Dropdown(ENGINE_CHOICES, value=ENGINE_CHOICES[0],
                                          label="Video-Engine")
 
             # nur im Profil „Entwurfs Video zu Video“ aktiv (deaktivierte Tabs blendet das CSS aus)
@@ -479,7 +489,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                 return f"⚠️ {e}"
             return dialog_info(lines, cfg, get_profile(cfg, "komoedie") or {}, sp, lead)
 
-        def on_profile(key, t, sp, lead=0.0, rows=None):
+        def on_profile(key, t, sp, lead=0.0, rows=None, lay="cut"):
             prof = get_profile(cfg, key)
             news, dialog, draft = is_news(prof), is_dialog(prof), is_v2v(prof)
             multi = news or dialog
@@ -490,9 +500,10 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                       placeholder="Absätze durch eine Leerzeile trennen …" if news else "Text, den die Figur sagt …"),
                       gr.update(value=text_info(t, key, sp, lead), visible=not dialog), gr.update(visible=multi, value=""),
                       gr.update(interactive=not draft), gr.Tabs(selected="v2v" if draft else "erstellen"),
-                      gr.update(visible=dialog), gr.update(visible=dialog),
+                      gr.update(visible=dialog and lay != "shared"), gr.update(visible=dialog),
                       gr.update(value=dialog_text(rows, sp, lead) if dialog else "", visible=dialog),
-                      gr.update(visible=dialog), gr.update(label="Stimme Sprecher 1" if dialog else "Stimme"))
+                      gr.update(visible=dialog), gr.update(label="Stimme Sprecher 1" if dialog else "Stimme"),
+                      gr.update(show_label=dialog, label=image_label(lay) if dialog else "Bild"))
             if draft:
                 info = (f"**{prof['label']}:** ein vorhandener Clip (max. {cfg.get('v2v', {}).get('max_seconds', 5)} s) "
                         "gibt die Bewegung vor, Prompt und Stil das Aussehen (24 fps)"
@@ -516,8 +527,22 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                     gr.update(value=prof["export_dir"], visible=True), gr.update(visible=True), *common)
 
         profile_outputs = [resolution, fps, clip, profile_info, export_dir, overwrite, tab_v2v, tab_list, transition, text,
-                           counter, seg_panel, tab_create, tabs, image2, dialog_box, dialog_md, voice2, voice]
-        profile.change(on_profile, [profile, text, speed, lead_in, dialog_table], profile_outputs, **light)
+                           counter, seg_panel, tab_create, tabs, image2, dialog_box, dialog_md, voice2, voice, image]
+        profile.change(on_profile, [profile, text, speed, lead_in, dialog_table, layout], profile_outputs, **light)
+
+        def image_label(lay):
+            return "Bild mit beiden Figuren" if lay == "shared" else "Sprecher 1"
+
+        def on_layout(lay):
+            shared = lay == "shared"
+            hint = ("Beide Figuren in **einem** Bild (InfiniteTalk, 25 fps, höchstens 480p). Die Figur von Sprecher 1 "
+                    "steht auf der gewählten Seite, die andere auf der anderen. Bildrate nativ 25 fps (die Wahl „16 fps“ "
+                    "ergibt hier 25 fps). Benötigt die Modelle "
+                    "`scripts/download_models.py --set dialog`." if shared else "")
+            return (gr.update(visible=not shared), gr.update(visible=shared), gr.update(value=hint, visible=shared),
+                    gr.update(label=image_label(lay), show_label=True))
+
+        layout.change(on_layout, layout, [image2, left_speaker, layout_md, image], **light)
 
         # --- Komödie: Dialogtabelle ---------------------------------------------------------------
         def parse_dialog_or_error(rows):
@@ -551,7 +576,8 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
                       "template": template, "prompt": prompt, "lead_in": lead_in,
                       "v_prompt": v_prompt, "v_style": v_style, "v_control": v_control, "v_res": v_res,
                       "v_quality": v_quality, "v_name": v_name, "v_audio": v_audio,
-                      "image2": image2, "voice2": voice2, "dialog": dialog_table}
+                      "image2": image2, "voice2": voice2, "dialog": dialog_table, "layout": layout,
+                      "left_speaker": left_speaker}
 
         def remember(*values):
             data = dict(zip(remembered, values))
@@ -560,9 +586,9 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
             data["dialog"] = rows_of(data["dialog"]) or None
             store.save(data)
 
-        def on_restore(key, t, sp, lead=0.0, rows=None):
+        def on_restore(key, t, sp, lead=0.0, rows=None, lay="cut"):
             """Beim Start: Profil samt Folgen (Tabs, Sperren) anwenden, dann gespeicherte Clip-ID/Zielordner einsetzen."""
-            out = list(on_profile(key, t, sp, lead, rows))
+            out = list(on_profile(key, t, sp, lead, rows, lay))
             prof = get_profile(cfg, key)
             if prof and S.get("clip"):
                 out[2] = {**out[2], "value": S["clip"]}
@@ -574,7 +600,8 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
 
         # Auf schmalen Bildschirmen (Handy) die Klappbereiche zuklappen, damit die Seite kompakt bleibt wie bisher
         demo.load(None, None, None, js=COLLAPSE_MOBILE_JS)
-        demo.load(on_restore, [profile, text, speed, lead_in, dialog_table], profile_outputs, **light)
+        demo.load(on_restore, [profile, text, speed, lead_in, dialog_table, layout], profile_outputs, **light)
+        demo.load(lambda lay: on_layout(lay)[1:3], layout, [left_speaker, layout_md], **light)
 
         voice.change(lambda vid: gr.update(visible=(vid or "").startswith("chatterbox/")), voice, cb_row, **light)
 
@@ -634,14 +661,17 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
             return history_estimate(pipeline.outputs, ql, w, h, audio)
 
         def do_generate(img, t, vid, sp, pa, ef, pr, res, ql, sd, rnd, eng, fps_, prof_key, cid, exp, over, ex, cw,
-                        trans, lead, img2, vid2, rows):
+                        trans, lead, img2, vid2, rows, lay, left):
             prof = get_profile(cfg, prof_key)
             export, news, is_dlg = is_export(prof), is_segments(prof), is_dialog(prof)
             dialog = parse_dialog_or_error(rows) if is_dlg else None
             if not img:
                 raise gr.Error("Bitte ein Bild hochladen" + (" (Sprecher 1)." if is_dlg else "."))
-            if is_dlg and not img2:
+            shared = is_dlg and lay == "shared"
+            if is_dlg and not shared and not img2:
                 raise gr.Error("Bitte ein Bild für Sprecher 2 hochladen.")
+            if shared and max(v["resolutions"][res]) > 832:
+                raise gr.Error("Im gemeinsamen Bild geht höchstens 480p. Bitte „480p quer“ oder „quadratisch“ wählen.")
             if not dialog and not (t or "").strip():
                 raise gr.Error("Bitte einen Text eingeben.")
             if export and not clip_id(cid, ""):
@@ -651,8 +681,9 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
             req = JobRequest(Path(img), t, vid, sp, pa, ef, pr, res, ql, None if rnd else int(sd), eng, int(fps_),
                              name=name, profile=prof_key, export_dir=(exp or None) if export else None,
                              overwrite=bool(over), expressiveness=ex, cfg_weight=cw, transition=trans if news else None,
-                             lead_in=lead, image2=Path(img2) if is_dlg and img2 else None,
-                             voice2_id=vid2 if is_dlg else None, dialog=dialog)
+                             lead_in=lead, image2=Path(img2) if is_dlg and img2 and not shared else None,
+                             voice2_id=vid2 if is_dlg else None, dialog=dialog, layout="shared" if shared else "cut",
+                             left_speaker=int(left or 1))
             tracker, result = SegmentProgress(), {}
             eta = Eta(prior_estimate(t, res, ql, sp, lead, prof), start_at=0.09 if news else 0.06)
 
@@ -697,7 +728,7 @@ def build_ui(pipeline: Pipeline, v2v: "V2VPipeline | None" = None) -> gr.Blocks:
         go.click(remember, list(remembered.values()), None, **light)
         go.click(do_generate, [image, text, voice, speed, pause, effect, prompt, resolution, quality, seed,
                                random_seed, engine, fps, profile, clip, export_dir, overwrite, expressiveness,
-                               cfg_weight, transition, lead_in, image2, voice2, dialog_table],
+                               cfg_weight, transition, lead_in, image2, voice2, dialog_table, layout, left_speaker],
                  [video, result_info, status, tabs, seg_panel], concurrency_limit=1, concurrency_id="gpu",
                  show_progress_on=[status])
         stop.click(runner.cancel, None, None, queue=False)

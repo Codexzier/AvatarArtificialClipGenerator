@@ -63,6 +63,14 @@ class ComfyClient:
         r.raise_for_status()
         return r.content
 
+    def has_node(self, class_type: str) -> bool:
+        """Kennt dieses ComfyUI den Node-Typ? (Neue Nodes gibt es erst nach einem Update.)"""
+        try:
+            r = requests.get(f"{self.http}/object_info/{class_type}", timeout=10)
+            return r.ok and class_type in r.json()
+        except (requests.RequestException, ValueError):
+            return False
+
     def interrupt(self) -> None:
         requests.post(f"{self.http}/interrupt", timeout=10)
 

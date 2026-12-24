@@ -83,8 +83,15 @@ scripts/start.sh        # startet ComfyUI (falls nicht schon aktiv) und die App 
   per „＋ Sprecher 1“ / „＋ Sprecher 2“ anhängen oder im Klappfeld mehrere Zeilen im Format `1: Text` einfügen. Unter der
   Tabelle steht die geschätzte Länge je Zeile (max. 10 s je Zeile). Ablauf wie beim Nachrichtensprecher: erst die Sprache
   aller Zeilen, dann je Zeile ein Video mit Bild und Stimme des Sprechers (gleicher Seed), am Ende Schnitt (hart oder
-  Überblendung), 0,3 s Pause nach jeder Zeile (`profiles.komoedie.line_pause`). Darstellung: Schnitt und Gegenschuss;
-  ein gemeinsames Bild mit beiden Figuren (InfiniteTalk) folgt als Variante B.
+  Überblendung), 0,3 s Pause nach jeder Zeile (`profiles.komoedie.line_pause`).
+  - **Darstellung „Schnitt (2 Bilder)“:** je Zeile das Bild des Sprechers (Wan 2.2 S2V), Schnitt und Gegenschuss.
+  - **Darstellung „Gemeinsames Bild“:** ein Bild mit beiden Figuren (InfiniteTalk, offizielle ComfyUI-Vorlage
+    `video_wan2_1_infinitetalk`, Modus „zwei Sprecher“). „Sprecher 1 steht links/rechts“ legt fest, welche Bildhälfte
+    zu Sprecher 1 gehört. Das Video entsteht in Abschnitten von höchstens 81 Bildern (25 fps), geschnitten an den
+    Sprecherwechseln, sodass immer genau eine Figur spricht und die andere still bleibt. Höchstens 480p und 90 s
+    (`profiles.komoedie.shared_max_seconds`). Modelle (ca. 22,7 GB, Text-Encoder und VAE sind schon da):
+    `python scripts/download_models.py --set dialog --yes`. Braucht ein aktuelles ComfyUI (Node
+    `WanInfiniteTalkToVideo`): im ComfyUI-Ordner `git pull`.
 - **Profil „Nachrichtensprecher“:** für längere Texte. Absätze werden durch eine Leerzeile getrennt; unter dem Textfeld
   steht für jeden Absatz die geschätzte Länge und wie viel Zeit bis zur Grenze von 10 s bleibt („Probehören“ misst genau).
   Ablauf: erst wird die Sprache aller Absätze erzeugt (ein zu langer Absatz bricht vor dem ersten Video ab), dann je
