@@ -91,7 +91,8 @@ scripts/start.sh        # startet ComfyUI (falls nicht schon aktiv) und die App 
     Sprecherwechseln, sodass immer genau eine Figur spricht und die andere still bleibt. Höchstens 480p und 90 s
     (`profiles.komoedie.shared_max_seconds`). Modelle (ca. 22,7 GB, Text-Encoder und VAE sind schon da):
     `python scripts/download_models.py --set dialog --yes`. Braucht ein aktuelles ComfyUI (Node
-    `WanInfiniteTalkToVideo`): im ComfyUI-Ordner `git pull`.
+    `WanInfiniteTalkToVideo`): `scripts/update_comfyui.sh` (aktualisiert Code und Pakete in `ComfyUI/.venv`,
+    startet den Dienst neu; nie das System-pip verwenden).
 - **Profil „Nachrichtensprecher“:** für längere Texte. Absätze werden durch eine Leerzeile getrennt; unter dem Textfeld
   steht für jeden Absatz die geschätzte Länge und wie viel Zeit bis zur Grenze von 10 s bleibt („Probehören“ misst genau).
   Ablauf: erst wird die Sprache aller Absätze erzeugt (ein zu langer Absatz bricht vor dem ersten Video ab), dann je

@@ -219,7 +219,7 @@ class InfiniteTalkEngine(VideoEngine):
             raise RuntimeError("ComfyUI läuft nicht. Bitte zuerst scripts/start_comfyui.sh starten.")
         if not self.client.has_node(NODE):
             raise RuntimeError("Dieses ComfyUI kennt InfiniteTalk noch nicht. Bitte ComfyUI aktualisieren "
-                               "(im ComfyUI-Ordner: git pull, danach ComfyUI neu starten).")
+                               "(scripts/update_comfyui.sh).")
         work_dir.mkdir(parents=True, exist_ok=True)
         job = uuid.uuid4().hex[:8]
         audio = []
